@@ -1,0 +1,17 @@
+# Private keys & secrets
+*.pem
+.env
+.env.*
+
+# Build outputs & packaged extensions
+dist/
+*.zip
+*.crx
+
+# Personal meeting transcripts
+hoi-thoai-*.md
+
+# Dependencies & OS files
+node_modules/
+.DS_Store
+Thumbs.db
