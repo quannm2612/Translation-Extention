@@ -1,1 +1,10 @@
-{ "name": "kv-meet-translator", "private": true, "type": "module" }
+{
+  "name": "kv-meet-translator",
+  "version": "1.6.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "benchmark": "node tools/benchmark_report.mjs"
+  }
+}

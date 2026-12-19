@@ -20,6 +20,36 @@ const NUM_RE = new RegExp(`(\\d+(?:[.,]\\d+)*)(\\s*)(${PCT_WORDS}|${UNIT_WORDS})
 const HALF_VI = /^\s*(?:(giờ|tiếng|năm|tháng|tuần|ngày|lần|[\p{L}]{1,6})\s+)?rưỡi(?![\p{L}\p{N}])/iu;
 const HALF_KO = /^\s*(시간|시|년|개월|달|주|일|배|[가-힣]{1,2})?\s*반(?![가-힣])/u;
 
+// Số viết bằng chữ phổ biến khi dịch tự nhiên: "천만 원" (không có số 1 đầu), "만원", "một triệu", "mười triệu", "nửa triệu"
+const KO_BARE_UNIT_RE = /(?<![\d가-힣])(십만|백만|천만|십억|백억|천억|만|억|조|천|백)(?=$|[\s.,?!%)]|(?:원|동|달러|유로|엔|개|명|분|건|번|회|차|배|년|개월)(?=$|[\s.,?!%)]|(?:은|는|이|가|을|를|의|에|에서|로|으로|와|과|도|만|부터|까지|쯤|정도|이에요|예요|입니다|입니까|이고|이나)(?![가-힣])))/gu;
+const VI_WORD_DIGITS = {
+  "một": 1, "hai": 2, "ba": 3, "bốn": 4, "tư": 4, "năm": 5, "lăm": 5,
+  "sáu": 6, "bảy": 7, "tám": 8, "chín": 9, "mười": 10, "nửa": 0.5,
+};
+const VI_WORD_NUM_RE = /(?<![\p{L}\p{N}])(một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|nửa)\s+(trăm\s+triệu|trăm\s+nghìn|trăm\s+ngàn|trăm|nghìn|ngàn|triệu|tỷ|tỉ)(?:\s+(rưỡi))?(?![\p{L}\p{N}])/giu;
+
+function extractWordNumbers(text, lang) {
+  const out = [];
+  if (lang === "ko") {
+    KO_BARE_UNIT_RE.lastIndex = 0;
+    let m;
+    while ((m = KO_BARE_UNIT_RE.exec(text)) !== null) {
+      out.push({ values: [unitFactor(m[1])], isPct: false, optional: true, start: m.index, end: m.index + m[0].length, raw: m[1] });
+    }
+  } else if (lang === "vi") {
+    VI_WORD_NUM_RE.lastIndex = 0;
+    let m;
+    while ((m = VI_WORD_NUM_RE.exec(text)) !== null) {
+      const base = VI_WORD_DIGITS[m[1].toLowerCase()];
+      const u = m[2].toLowerCase().replace(/\s+/g, " ");
+      const factor = u === "trăm triệu" ? 1e8 : u === "trăm nghìn" || u === "trăm ngàn" ? 1e5 : (VI_UNITS[u] || 1);
+      const val = (base + (m[3] ? 0.5 : 0)) * factor;
+      out.push({ values: [val], isPct: false, optional: true, start: m.index, end: m.index + m[0].length, raw: m[0] });
+    }
+  }
+  return out;
+}
+
 function literalCandidates(raw, lang) {
   const thousandSep = lang === "vi" ? "." : ",";
   const decimalSep = lang === "vi" ? "," : ".";
@@ -76,7 +106,8 @@ export function extractNumbers(text, lang) {
     }
     raw.push({ values, isPct, factor, start: m.index, end, raw: whole.trim() }, ...extra);
   }
-  return mergeCompounds(raw, text);
+  const merged = mergeCompounds(raw, text);
+  return [...merged, ...extractWordNumbers(text, lang)];
 }
 
 // Ghép các số liền nhau có đơn vị giảm dần: [1억][2천만] → 1억 2천만 = 120.000.000

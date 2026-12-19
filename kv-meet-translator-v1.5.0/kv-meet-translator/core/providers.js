@@ -30,13 +30,17 @@ export const KEY_FIELDS = { anthropic: "anthropicKey", openai: "openaiKey", gemi
 
 export function buildRequest(provider, { model, system, userText, apiKey, maxTokens = 512 }) {
   if (provider === "gemini") {
+    const genCfg = { maxOutputTokens: Math.max(2048, maxTokens) };
+    if (/^gemini-([3-9]|\d{2})/i.test(model || "")) {
+      genCfg.thinkingConfig = { thinkingLevel: "low" };
+    }
     return {
       url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
       headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
       body: {
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: "user", parts: [{ text: userText }] }],
-        generationConfig: { maxOutputTokens: Math.max(2048, maxTokens), thinkingConfig: { thinkingLevel: "low" } },
+        generationConfig: genCfg,
       },
     };
   }

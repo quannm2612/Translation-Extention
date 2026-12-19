@@ -9,10 +9,11 @@
  */
 import { SegmentBuilder } from "./core/segment_builder.js";
 import { checkNumbers } from "./core/number_check.js";
-import { parseGlossaryCsv, findInText } from "./core/glossary.js";
+import { parseGlossaryCsv, findInText, sttTerms } from "./core/glossary.js";
 import { translationDirection, buildSystemPrompt, buildUserMessage } from "./core/prompt.js";
 import { parseSonioxMessage, buildStartRequest, DEFAULT_SONIOX_MODEL, KEEPALIVE_MESSAGE } from "./core/soniox.js";
 import { providerOf, buildRequest, readStreamEvent, classifyHttpError, PROVIDER_NAMES, KEY_FIELDS } from "./core/providers.js";
+import { buildBenchEntry } from "./core/bench_log.js";
 
 const SONIOX_WS = "wss://stt-rt.soniox.com/transcribe-websocket";
 const SONIOX_TEMP_KEY = "https://api.soniox.com/v1/auth/temporary-api-key";
@@ -34,6 +35,14 @@ export const DEFAULT_SETTINGS = {
   saveTranscript: true,
   sonioxModel: DEFAULT_SONIOX_MODEL,
   sonioxStrict: true, // model có hỗ trợ language_hints_strict không (lấy từ danh sách model)
+  allowForeignTerms: false, // bật khi họp kỹ thuật có chêm tiếng Anh → tắt strict để không phiên âm ép sang Hangul
+  // Phân tách nhiều người nói trên luồng người tham gia. Mặc định TẮT: diarization thời gian thực của Soniox
+  // kém chính xác khi bật phát hiện điểm dừng; họp 1-1 không cần.
+  diarizeRemote: false,
+  meetingContext: "", // bối cảnh chuyên ngành & quan hệ xưng hô (gửi cho cả Soniox lẫn LLM)
+  enableBenchLog: true, // ghi log JSONL chi tiết (trong trang Meet) để đối chiếu độ chính xác & benchmark độ trễ
+  // Lưu dự phòng 500 câu gần nhất xuống bộ nhớ trình duyệt: nội dung họp nằm lại trên máy → mặc định TẮT
+  benchPersist: false,
   followMeetMute: true, // tắt micro trong Meet → không gửi giọng bạn đi dịch
   // Yêu cầu dịch treo (mạng chập chờn, máy chủ không trả lời) thì bỏ để hàng đợi không bị đứng
   translateIdleMs: 10000, // tối đa bao lâu không nhận thêm dữ liệu nào
@@ -75,9 +84,72 @@ function toOwner(msg) {
 }
 const status = (code, text) => toOwner({ type: "status", code, text });
 
-// Vài câu ngay trước của cùng người nói → gửi kèm làm ngữ cảnh (tiếng Hàn hay lược chủ ngữ)
-const CONTEXT_SENTENCES = 2;
-const recent = { remote: [], mic: [] };
+// Ngữ cảnh hội thoại 2 chiều (cả Đối tác lẫn Tôi) chụp ngay trước lúc gọi LLM để không bị rỗng khi nói liên tục
+const CONTEXT_SENTENCES = 4;
+const DIALOGUE_HISTORY_MAX = 12;
+const recentDialogue = [];
+let currentSessionId = `sess-${Date.now().toString(36)}`;
+
+// Bộ đệm log benchmark lưu phòng hờ vào storage.local (tối đa 500 câu gần nhất) phòng khi đóng tab Meet quên tải.
+// Chỉ khi bật benchPersist. Ghi thưa (15 s/lần, và khi tạm dừng / đóng tab) vì mỗi lần ghi là cả khối ~0,7 MB.
+const BENCH_RECENT_MAX = 500;
+const BENCH_SAVE_EVERY_MS = 15000;
+let recentBenchRing = [];
+let benchSaveTimer = null;
+let benchDirty = false;
+(async () => {
+  try {
+    const d = await chrome.storage.local.get(["benchLogRecent"]);
+    // Gộp (không ghi đè) những câu đã ghi trong lúc đang đọc
+    if (Array.isArray(d?.benchLogRecent)) recentBenchRing = [...d.benchLogRecent, ...recentBenchRing].slice(-BENCH_RECENT_MAX);
+  } catch (_) {}
+})();
+
+function flushBenchSave() {
+  clearTimeout(benchSaveTimer);
+  benchSaveTimer = null;
+  if (!benchDirty) return;
+  benchDirty = false;
+  try { chrome.storage.local.set({ benchLogRecent: recentBenchRing }); } catch (_) {}
+}
+
+function persistBenchEntry(entry, targetPort) {
+  if (settings.enableBenchLog === false) return;
+  if (targetPort && ports.has(targetPort)) {
+    try { targetPort.postMessage({ type: "bench", entry }); } catch (_) {}
+  }
+  if (settings.benchPersist !== true) return;
+  recentBenchRing.push(entry);
+  if (recentBenchRing.length > BENCH_RECENT_MAX) recentBenchRing.splice(0, recentBenchRing.length - BENCH_RECENT_MAX);
+  benchDirty = true;
+  if (!benchSaveTimer) {
+    benchSaveTimer = setTimeout(flushBenchSave, BENCH_SAVE_EVERY_MS);
+    benchSaveTimer.unref?.();
+  }
+}
+
+function updateActionBadge() {
+  try {
+    if (!chrome.action?.setBadgeText) return;
+    if (!owner || !ports.has(owner)) {
+      chrome.action.setBadgeText({ text: "" });
+      return;
+    }
+    if (fatalReported) {
+      chrome.action.setBadgeBackgroundColor?.({ color: "#EF4444" });
+      chrome.action.setBadgeText({ text: "!" });
+    } else if (paused) {
+      chrome.action.setBadgeBackgroundColor?.({ color: "#6B7280" });
+      chrome.action.setBadgeText({ text: "||" });
+    } else {
+      chrome.action.setBadgeBackgroundColor?.({ color: "#10B981" });
+      chrome.action.setBadgeText({ text: "ON" });
+    }
+  } catch (_) {}
+}
+
+const sttFingerprint = (s) =>
+  `${s.sonioxModel}|${s.sonioxStrict}|${!!s.allowForeignTerms}|${s.diarizeRemote !== false}|${(s.meetingContext || "").trim()}|${(s.glossaryCsv || "").trim()}`;
 
 async function loadState() {
   const data = await chrome.storage.local.get(["settings"]);
@@ -90,16 +162,20 @@ async function loadState() {
 }
 loadState();
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.benchLogRecent && !changes.benchLogRecent.newValue) {
+    recentBenchRing = [];
+    benchDirty = false;
+  }
   if (area === "local" && changes.settings) {
-    const beforeModel = `${settings.sonioxModel}|${settings.sonioxStrict}`;
+    const beforeStt = sttFingerprint(settings);
     loadState().then(() => {
       broadcast({ type: "settings", settings });
-      const modelChanged = `${settings.sonioxModel}|${settings.sonioxStrict}` !== beforeModel;
-      // Đổi model Soniox hoặc ngôn ngữ trong Cài đặt → áp dụng ngay cho phiên đang chạy
+      const sttChanged = sttFingerprint(settings) !== beforeStt;
+      // Đổi cấu hình Soniox (model, strict, từ khóa, bối cảnh, diarization) hoặc ngôn ngữ → áp dụng ngay
       for (const [stream, s] of Object.entries(sessions)) {
         const nextLang = settings.streams[stream].language;
         if (nextLang !== s.language) s.setLanguage(nextLang);
-        else if (modelChanged) s.restart();
+        else if (sttChanged) s.restart();
       }
     });
   }
@@ -138,6 +214,7 @@ class Session {
     this.lastSentAt = 0;
     this.draft = "";
     this.draftSince = 0;
+    this.seenSpeakers = new Set();
     this._connect();
   }
 
@@ -156,9 +233,10 @@ class Session {
     try { ws.close(); } catch (_) {}
   }
 
-  /** Mở lại phiên (đổi ngôn ngữ / đổi model Soniox): đúng MỘT kết nối mới. */
+  /** Mở lại phiên (đổi ngôn ngữ / đổi cấu hình Soniox): chốt nốt câu dở rồi mở đúng MỘT kết nối mới. */
   restart() {
     if (!this.running) return;
+    this._emit(this.builder.flush(nowS()));
     this._detach();
     this.fatal = false;
     this.attempt = 0;
@@ -208,10 +286,16 @@ class Session {
       this.draft = "";
       this.draftSince = 0;
       this.attempt = 0;
+      // Mỗi phiên Soniox mới đánh số người nói lại từ đầu → không giữ nhãn của phiên trước
+      this.seenSpeakers = new Set();
+      const hintLangs = this.language === "auto" ? ["ko", "vi"] : [this.language];
       ws.send(JSON.stringify(buildStartRequest({
         language: this.language,
         model: settings.sonioxModel || DEFAULT_SONIOX_MODEL,
-        strict: settings.sonioxStrict !== false,
+        strict: settings.sonioxStrict !== false && !settings.allowForeignTerms,
+        glossaryTerms: sttTerms(glossaryEntries, hintLangs),
+        meetingContext: settings.meetingContext || "",
+        diarize: this.stream === "remote" && settings.diarizeRemote !== false,
       })));
       this.lastSentAt = Date.now();
       // Gửi bù âm thanh giữ tạm trong lúc mất kết nối
@@ -280,9 +364,20 @@ class Session {
 
   _emit(sentence) {
     if (!sentence) return;
+    if (sentence.speakerTag) this.seenSpeakers.add(sentence.speakerTag);
+    const speakerLabel = this.stream === "remote" && sentence.speakerTag && this.seenSpeakers.size > 1
+      ? `${this.label} #${sentence.speakerTag}`
+      : this.label;
+    sentence.speaker = speakerLabel;
     if (sentence.language !== "ko" && sentence.language !== "vi") {
       const targetPort = owner;
-      pushItem(makeItem(sentence, ++orderCounter, { flags: ["unknown_lang"], final: true, error: "Không phải tiếng Hàn/Việt" }), targetPort);
+      const enqueueAtMs = Date.now();
+      const item = makeItem(sentence, ++orderCounter, { speaker: speakerLabel, flags: ["unknown_lang"], final: true, error: "Không phải tiếng Hàn/Việt" });
+      pushItem(item, targetPort);
+      persistBenchEntry(buildBenchEntry({
+        sessionId: currentSessionId, item, sentence, settings,
+        timings: { enqueueAtMs, doneAtMs: Date.now() },
+      }), targetPort);
       return;
     }
     enqueueTranslation(sentence);
@@ -325,7 +420,7 @@ function makeItem(sentence, order, extra = {}) {
     id: `${sentence.stream}-${order}`,
     order,
     stream: sentence.stream,
-    speaker: settings.streams[sentence.stream]?.label || sentence.speaker,
+    speaker: sentence.speaker || settings.streams[sentence.stream]?.label || "",
     sourceLang: sentence.language,
     targetLang: null,
     sourceText: sentence.text,
@@ -347,38 +442,65 @@ function pushItem(item, targetPort = owner) {
   }
 }
 
+function buildLiveContext(forItem, refMs = forItem.speechEndMs) {
+  return recentDialogue
+    .filter((p) =>
+      p.id !== forItem.id &&
+      p.order < forItem.order &&
+      !p.flags?.includes("unknown_lang") &&
+      (!p.speechEndMs || !refMs || Math.abs(refMs - p.speechEndMs) < 5 * 60 * 1000),
+    )
+    .slice(-CONTEXT_SENTENCES)
+    .map((p) => ({
+      speaker: p.speaker,
+      src: p.sourceText,
+      tgt: p.final && !p.error ? p.translatedText : "",
+    }));
+}
+
 function enqueueTranslation(sentence) {
   const order = ++orderCounter;
   const targetPort = owner;
+  const enqueueAtMs = Date.now();
   const item = makeItem(sentence, order);
   try { item.targetLang = translationDirection(sentence.language)[1]; } catch (_) {}
   pushItem(item, targetPort); // câu gốc hiện NGAY, bản dịch "đang dịch..."
-  // Ngữ cảnh: các câu ngay trước của cùng người nói, cùng ngôn ngữ gốc (bản dịch nếu đã xong)
-  const prev = (recent[sentence.stream] ||= []);
-  const context = prev
-    .filter((p) => p.sourceLang === item.sourceLang)
-    .slice(-CONTEXT_SENTENCES)
-    .map((p) => ({ src: p.sourceText, tgt: p.final && !p.error ? p.translatedText : "" }));
-  prev.push(item);
-  if (prev.length > 5) prev.shift();
-  schedule({ sentence, item, context, targetPort, model: settings.model });
+  recentDialogue.push(item);
+  if (recentDialogue.length > DIALOGUE_HISTORY_MAX) recentDialogue.shift();
+  schedule({ sentence, item, targetPort, model: settings.model, timings: { enqueueAtMs } });
 }
 
 // Mỗi lần thử chiếm một chỗ. Lúc chờ thử lại, nhường chỗ cho câu mới.
 const jobs = new Map();
 function finishJob(job, error = "") {
-  const { item, targetPort } = job;
+  const { item, sentence, targetPort } = job;
   clearTimeout(job.timer);
   jobs.delete(item.id);
   item.final = true;
   delete item.progress;
   if (error) {
     item.translatedText = "";
-    item.flags.push("translation_error");
+    if (!item.flags.includes("translation_error")) item.flags.push("translation_error");
     item.error = error;
   }
-  item.totalMs = Math.max(0, Date.now() - item.speechEndMs);
+  const doneAtMs = Date.now();
+  item.totalMs = Math.max(0, doneAtMs - item.speechEndMs);
   pushItem(item, targetPort);
+  if (sentence) {
+    const timings = { ...(job.timings || {}), doneAtMs };
+    persistBenchEntry(buildBenchEntry({
+      sessionId: currentSessionId,
+      item,
+      sentence,
+      settings,
+      contextUsed: job.contextUsed || [],
+      glossaryMatched: job.glossaryMatched || [],
+      timings,
+      provider: job.model ? providerOf(job.model) : null,
+      retried: !!(job.retried || job.manualRetry),
+      attemptType: job.manualRetry ? "manual_retry" : job.retried ? "auto_retry" : "initial",
+    }), targetPort);
+  }
 }
 
 function schedule(job) {
@@ -431,20 +553,33 @@ function retryItem(port, original) {
       !Number.isSafeInteger(original.order) || original.id !== `${original.stream}-${original.order}`) return;
   const sentence = {
     stream: original.stream, language: original.sourceLang, text: original.sourceText,
-    speaker: original.speaker, speechEndS: nowS(), isFallback: original.flags?.includes("incomplete"),
+    speaker: original.speaker,
+    speechEndS: nowS(),
+    contextRefMs: original.speechEndMs || Date.now(),
+    isFallback: original.flags?.includes("incomplete"),
+    reason: "manual_retry",
   };
-  const item = makeItem(sentence, original.order, { speaker: original.speaker, targetLang: translationDirection(sentence.language)[1] });
+  const baseFlags = (original.flags || []).filter((f) => f !== "translation_error" && f !== "number_mismatch");
+  const item = makeItem(sentence, original.order, {
+    speaker: original.speaker,
+    targetLang: translationDirection(sentence.language)[1],
+    flags: baseFlags,
+  });
   if (port !== owner || paused) {
     finishJob({ item, targetPort: port }, "Bấm ▶ ở tab này rồi dịch lại");
     return;
   }
-  // Chỉ gửi lại câu được chọn, tránh trộn ngữ cảnh hiện tại vào câu cũ.
-  schedule({ sentence, item, context: [], targetPort: port, model: settings.model });
+  // Cập nhật bản ghi trong lịch sử hội thoại để các câu sau thừa hưởng bản dịch đã sửa
+  const idx = recentDialogue.findIndex((p) => p.id === item.id);
+  if (idx >= 0) recentDialogue[idx] = item;
+  schedule({ sentence, item, targetPort: port, model: settings.model, manualRetry: true, timings: { enqueueAtMs: Date.now() } });
 }
 
-async function translateStream(sentence, item, context, targetPort, model, ctrl) {
+async function translateStream(job, ctrl) {
+  const { sentence, item, targetPort, model } = job;
   const provider = providerOf(model);
   const started = Date.now();
+  job.timings = { ...(job.timings || {}), fetchStartMs: started, firstTokenAtMs: null };
   // Giới hạn thời gian: không có giới hạn này, vài yêu cầu bị treo là cả hàng đợi dịch đứng vĩnh viễn
   // (câu gốc vẫn hiện, bản dịch mãi "đang dịch…").
 
@@ -469,10 +604,19 @@ async function translateStream(sentence, item, context, targetPort, model, ctrl)
     const apiKey = keys[provider];
     if (!apiKey) throw Object.assign(new Error(`Chưa nhập API key ${PROVIDER_NAMES[provider]} (mở ⚙ Cài đặt)`), { fatal: true });
     const [src, tgt] = translationDirection(sentence.language);
+    const context = buildLiveContext(item, sentence.contextRefMs || item.speechEndMs);
     const glossary = findInText(glossaryEntries, sentence.text, src);
+    job.contextUsed = context;
+    job.glossaryMatched = glossary;
     const req = buildRequest(provider, {
       model, apiKey,
-      system: buildSystemPrompt(src, tgt, { register: settings.register, glossary, isIncomplete: sentence.isFallback, hasContext: context.length > 0 }),
+      system: buildSystemPrompt(src, tgt, {
+        register: settings.register,
+        glossary,
+        isIncomplete: sentence.isFallback,
+        hasContext: context.length > 0,
+        meetingContext: settings.meetingContext || "",
+      }),
       userText: buildUserMessage(sentence.text, context),
     });
     ctrl.signal.throwIfAborted();
@@ -503,6 +647,7 @@ async function translateStream(sentence, item, context, targetPort, model, ctrl)
         if (r.error) throw Object.assign(new Error(r.error), { noRetry: r.noRetry });
         if (r.delta) {
           kick(); // ping hoặc metadata không kéo dài thời gian chờ
+          if (!job.timings.firstTokenAtMs) job.timings.firstTokenAtMs = Date.now();
           out += r.delta;
         }
         if (r.complete) {
@@ -511,7 +656,7 @@ async function translateStream(sentence, item, context, targetPort, model, ctrl)
           item.model = model;
           return out.trim();
         }
-        if (r.delta && Date.now() - lastEmit > 90) {
+        if (r.delta && Date.now() - lastEmit > 75) {
           lastEmit = Date.now();
           item.translatedText = out.trim();
           pushItem(item, targetPort);
@@ -530,15 +675,19 @@ async function translateStream(sentence, item, context, targetPort, model, ctrl)
 }
 
 async function translateJob(job) {
-  const { sentence, item, context, targetPort, model } = job;
+  const { sentence, item, targetPort, model } = job;
   const ctrl = job.controller = new AbortController();
   try {
-    const translated = await translateStream(sentence, item, context, targetPort, model, ctrl);
+    const translated = await translateStream(job, ctrl);
     ctrl.signal.throwIfAborted();
     item.translatedText = translated;
     const [src, tgt] = translationDirection(sentence.language);
     const numbers = checkNumbers(sentence.text, src, translated, tgt);
-    if (!numbers.ok) { item.flags.push("number_mismatch"); item.sourceSpans = numbers.sourceSpans; }
+    if (!numbers.ok) {
+      item.flags.push("number_mismatch");
+      item.sourceSpans = numbers.sourceSpans;
+      job.timings.missingNumbers = numbers.missing.map((m) => m.raw);
+    }
     finishJob(job);
   } catch (err) {
     if (ctrl.signal.aborted && !err?.timeout) {
@@ -583,9 +732,10 @@ function stopStreams() {
 function setPaused(value, silent = false) {
   paused = value;
   savePaused();
-  if (paused) { stopStreams(); stopPending(); }
+  if (paused) { stopStreams(); stopPending(); flushBenchSave(); }
   else { fatalReported = false; startStreams(); }
   broadcast({ type: "paused", paused });
+  updateActionBadge();
   if (paused && !silent) status("paused", "Đã tạm dừng. Bấm ▶ để tiếp tục.");
 }
 
@@ -595,9 +745,11 @@ function takeOwnership(port) {
   const previous = owner;
   stopStreams(); // câu dở của tab cũ được chốt và gửi về tab cũ
   owner = port;
-  for (const k of Object.keys(recent)) recent[k] = [];
+  recentDialogue.length = 0;
+  currentSessionId = `sess-${Date.now().toString(36)}`;
   if (previous && ports.has(previous)) { try { previous.postMessage({ type: "inactive" }); } catch (_) {} }
-  try { port.postMessage({ type: "active" }); } catch (_) {}
+  try { port.postMessage({ type: "active", sessionId: currentSessionId }); } catch (_) {}
+  updateActionBadge();
 }
 const ownerAlive = () => !!owner && ports.has(owner);
 
@@ -664,6 +816,11 @@ chrome.runtime.onConnect.addListener((port) => {
         case "open_options":
           chrome.runtime.openOptionsPage();
           break;
+        case "clear_bench_log":
+          recentBenchRing = [];
+          benchDirty = false;
+          try { await chrome.storage.local.remove("benchLogRecent"); } catch (_) {}
+          break;
         default:
           break;
       }
@@ -676,6 +833,15 @@ chrome.runtime.onConnect.addListener((port) => {
     ports.delete(port);
     stopPending(port);
     // Tab đang dịch bị đóng → dừng phiên để không tốn phí (tab khác bấm ▶ để dịch tiếp)
-    if (port === owner) { stopStreams(); owner = null; }
+    if (port === owner) { stopStreams(); owner = null; updateActionBadge(); flushBenchSave(); }
   });
+});
+
+// Chuẩn MV3 hiện đại: bấm biểu tượng thanh công cụ mở Cài đặt; phím tắt toàn cục điều khiển nhanh
+chrome.action?.onClicked?.addListener(() => {
+  try { chrome.runtime.openOptionsPage(); } catch (_) {}
+});
+chrome.commands?.onCommand?.addListener((cmd) => {
+  if (cmd === "toggle-pause" && ownerAlive()) setPaused(!paused);
+  else if (cmd === "copy-latest-korean" && ownerAlive()) toOwner({ type: "command_copy_korean" });
 });
