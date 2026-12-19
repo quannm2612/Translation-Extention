@@ -14,10 +14,55 @@ const REGISTER_RULES = {
 // Không để nội dung lời nói hoặc hồ sơ cuộc họp đóng/mở nhầm thẻ của prompt
 const stripTags = (s) => String(s || "").replace(/<\/?\s*(text|context|meeting_background)\s*>/gi, " ");
 
+// Đại từ xưng hô tiếng Việt: chỉ nhận các từ ngắn (tránh chèn lệnh vào prompt qua ô cài đặt)
+const cleanPronoun = (s) => {
+  const t = String(s || "").trim().toLowerCase();
+  return /^[\p{L} ]{1,12}$/u.test(t) ? t : "";
+};
+
+/**
+ * Quy tắc xưng hô tiếng Việt. Các từ anh/chị/em/thầy/cô... vừa có thể là "tôi" vừa có thể là "bạn":
+ * "Em ăn cơm chưa?" (người lớn hỏi người nhỏ) = "Bạn ăn cơm chưa?", không phải "Tôi ăn cơm chưa?".
+ * @param speakerIsMe true = câu của người dùng (micro), false = câu của đối tác, null = không rõ
+ */
+function pronounRules(sourceLang, targetLang, { speakerIsMe = null, pronounSelf = "", pronounPartner = "" }) {
+  if (sourceLang !== "vi" && targetLang !== "vi") return [];
+  const self = cleanPronoun(pronounSelf);
+  const partner = cleanPronoun(pronounPartner);
+  const known = self && partner && self !== partner && speakerIsMe !== null;
+  // Người đang nói tự xưng thế nào, gọi người nghe thế nào (đối tác xưng ngược lại với cách tôi gọi họ)
+  const speakerSelf = speakerIsMe ? self : partner;
+  const listener = speakerIsMe ? partner : self;
+  const lines = [];
+  if (sourceLang === "vi") {
+    lines.push(
+      "Vietnamese uses kinship terms (anh, chị, em, cô, chú, bác, thầy, ông, bà, cháu, con, bạn, mình) as personal pronouns; each one can mean I/me OR you depending on who is talking to whom. Translate them as the person they refer to, never as kinship nouns or third persons.",
+    );
+    if (known) {
+      lines.push(
+        `In this meeting the speaker calls themself "${speakerSelf}" and calls the listener "${listener}". So "${speakerSelf}" (and "tôi") = I/me, and "${listener}" = you (the listener): address the listener politely or omit the subject as natural in Korean.`,
+      );
+    }
+    lines.push(
+      "If unsure: a kinship term as the subject of a question about the listener's own actions or state means YOU (e.g. \"Em ăn cơm chưa?\" = \"Have you eaten?\" → \"밥 먹었어요?\", \"Anh có khỏe không?\" = \"Are you well?\"); in statements about what the speaker does or wants it means I (e.g. \"Em xin phép trình bày\" = \"I would like to present\"). Never turn a question about the listener into a question about the speaker.",
+    );
+  } else if (known) {
+    lines.push(
+      `Render Korean first/second person with Vietnamese kinship pronouns: the speaker refers to themself as "${speakerSelf}" and to the listener as "${listener}" (e.g. 저/제가 → "${speakerSelf}", the listener → "${listener}"). Keep these pronouns consistent.`,
+    );
+  } else {
+    lines.push("Choose natural Vietnamese personal pronouns that fit the speakers' relationship and keep them consistent with earlier translations in <context>.");
+  }
+  return lines;
+}
+
 export function buildSystemPrompt(
   sourceLang,
   targetLang,
-  { register = "haeyo", glossary = [], isIncomplete = false, hasContext = false, meetingContext = "" } = {},
+  {
+    register = "haeyo", glossary = [], isIncomplete = false, hasContext = false, meetingContext = "",
+    speakerIsMe = null, pronounSelf = "", pronounPartner = "",
+  } = {},
 ) {
   const names = { ko: "Korean", vi: "Vietnamese" };
   const cleanCtx = stripTags(meetingContext).trim().slice(0, 600);
@@ -34,6 +79,7 @@ export function buildSystemPrompt(
   if (hasContext) {
     lines.push("Recent conversation turns (both speakers, with earlier translations) are given in <context> tags ONLY to resolve omitted subjects, pronouns, Q&A replies and term consistency. Do NOT translate, repeat or answer the context; translate only the <text>.");
   }
+  lines.push(...pronounRules(sourceLang, targetLang, { speakerIsMe, pronounSelf, pronounPartner }));
   if (targetLang === "ko") lines.push(REGISTER_RULES[register] || REGISTER_RULES.haeyo);
   if (isIncomplete) lines.push("The sentence may be cut off mid-thought; translate only what is present naturally without inventing missing clauses.");
   if (glossary.length) {

@@ -245,7 +245,9 @@ test("v1.6 E2E: Ngữ cảnh đối đáp 2 chiều + Diarization 2 người + L
   const remoteCfg = JSON.parse(remoteWs.sent[0]);
   assert.equal(remoteCfg.enable_speaker_diarization, true);
   assert.equal(remoteCfg.language_hints_strict, undefined);
-  assert.deepEqual(remoteCfg.context.terms, ["공진형 컨버터"]);
+  // Từ khóa của người dùng đứng đầu; từ v1.6.2 phía sau có thêm địa danh Hàn–Việt gửi sẵn (서울, 부산...)
+  assert.equal(remoteCfg.context.terms[0], "공진형 컨버터");
+  assert.ok(remoteCfg.context.terms.includes("서울"));
   assert.match(remoteCfg.context.text, /KAIST/);
 
   // Lượt 1 (Đối tác #1 hỏi bằng tiếng Hàn, có chứa thuật ngữ trong glossary)

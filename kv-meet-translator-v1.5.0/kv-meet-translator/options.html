@@ -56,6 +56,13 @@
 <label class="check"><input id="diarizeRemote" type="checkbox"> Tự tách câu khi nhiều người phía đối tác nói nối tiếp nhau (Speaker Diarization)</label>
 <div class="hint">Chỉ bật khi phía đối tác có từ 2 người nói trở lên. Soniox tách người nói theo thời gian thực chưa thật chính xác: câu chỉ được tách khi người mới nói liền từ 2 từ trở lên.</div>
 <label class="check"><input id="followMute" type="checkbox"> Tắt micro trong Meet thì không dịch giọng của bạn (khuyên dùng)</label>
+<label for="micCapture">Nguồn micro cho phụ đề</label>
+<select id="micCapture">
+  <option value="own">Micro riêng cho phụ đề – ít xử lý, nghe rõ hơn khi đang họp (khuyên dùng)</option>
+  <option value="meet">Dùng chung micro của Meet (như bản cũ)</option>
+</select>
+<label class="check"><input id="micEchoCancel" type="checkbox"> Khử tiếng vọng cho micro phụ đề (bật khi nghe bằng loa; đeo tai nghe thì tắt để giọng rõ nhất)</label>
+<div class="hint">Khi đang họp, micro của Meet bị khử vọng và lọc ồn mạnh nên giọng bị nén/méo, Soniox nghe kém hơn lúc chưa vào họp. Micro riêng tắt lọc ồn và chỉ khử vọng khi bạn chọn. Không mở được micro riêng thì extension tự dùng micro của Meet. Thông tin micro đang dùng hiện ở thanh trạng thái và trong biên bản .md.</div>
 
 <h2>Dịch & Bối cảnh chuyên môn</h2>
 <div class="row">
@@ -72,6 +79,16 @@
     </select>
   </div>
 </div>
+
+<div class="row">
+  <div><label for="pronounSelf">Tôi xưng là</label><input id="pronounSelf" list="pronounList" placeholder="tự động — ví dụ: anh"></div>
+  <div><label for="pronounPartner">Tôi gọi đối tác là</label><input id="pronounPartner" list="pronounList" placeholder="tự động — ví dụ: em"></div>
+</div>
+<datalist id="pronounList">
+  <option value="tôi"><option value="anh"><option value="chị"><option value="em"><option value="thầy"><option value="cô">
+  <option value="chú"><option value="bác"><option value="bạn"><option value="mình">
+</datalist>
+<div class="hint">Giúp dịch đúng người: với "anh" – "em", câu "Em ăn cơm chưa?" được dịch là hỏi đối tác (밥 먹었어요?), và câu tiếng Hàn của đối tác được dịch sang tiếng Việt với "em" (họ) – "anh" (bạn). Để trống thì model tự suy theo câu và ngữ cảnh.</div>
 
 <label for="meetingContext">Bối cảnh cuộc họp & Quan hệ xưng hô (gửi cho cả Soniox STT lẫn model dịch)</label>
 <textarea id="meetingContext" class="short" placeholder="Ví dụ: Họp nghiên cứu điện tử công suất (LLC converter, GaN MOSFET) tại lab KAIST. Đối tác là Giáo sư hướng dẫn, xưng hô tiếng Việt: Thầy – em."></textarea>

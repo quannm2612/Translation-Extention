@@ -45,6 +45,19 @@
   }
   const targetOrigin = () => (window.location?.origin && window.location.origin !== "null" ? window.location.origin : "*");
   const send = (m) => { try { port?.postMessage(m); } catch (_) {} };
+  // Nguồn micro cho phụ đề: micro riêng ít xử lý (mặc định) hoặc bản sao micro của Meet
+  let micInfo = null;
+  const syncMicMode = () => toPage("set_mic_mode", {
+    mode: settings?.micCapture === "meet" ? "meet" : "own",
+    echoCancellation: settings?.micEchoCancel !== false,
+  });
+  const onOff = (v) => (v === true ? "bật" : v === false ? "tắt" : "?");
+  function describeMic(info) {
+    if (!info) return "chưa có";
+    const s = info.settings || {};
+    const src = info.mode === "own" ? "micro riêng" : info.note ? "bản sao micro Meet (không mở được micro riêng)" : "bản sao micro Meet";
+    return `${src} · khử vọng ${onOff(s.echoCancellation)} · lọc ồn ${onOff(s.noiseSuppression)} · tự chỉnh âm lượng ${onOff(s.autoGainControl)}`;
+  }
   let audioWaiting = false; // AudioContext đang chờ người dùng chạm vào trang
   let audioInfo = "";
   let audioClaimed = false;
@@ -75,6 +88,7 @@
         ui.applySettings();
         ui.setPaused(paused || inactive);
         toPage("set_mic_follow", { follow: settings?.followMeetMute !== false });
+        syncMicMode();
         syncStreamFlags();
         if (started && !paused && !inactive) send({ type: "start" }); // không giành tab khác
         if (!msg.hasKeys.soniox) ui.status("warning", "Chưa có Soniox API key — bấm ☰ → ⚙ Cài đặt");
@@ -84,6 +98,7 @@
         const changed = JSON.stringify(settings) !== JSON.stringify(msg.settings);
         settings = msg.settings;
         toPage("set_mic_follow", { follow: settings?.followMeetMute !== false });
+        syncMicMode();
         if (changed) {
           syncStreamFlags();
           ui.applySettings();
@@ -165,6 +180,10 @@
         if (!m.enabled || m.readyState !== "live") ui.status("info", "Micro đang tắt trong Meet — không dịch giọng bạn");
         else ui.status("recording", "Micro bật lại — đang dịch giọng bạn");
       }
+    }
+    else if (m.type === "mic_capture") {
+      micInfo = { mode: m.mode, note: m.note || "", settings: m.settings || {}, meet: m.meet || {}, at: new Date().toISOString() };
+      ui.info(`Micro phụ đề: ${describeMic(micInfo)}`);
     }
     else if (m.type === "error") ui.status("error", `${m.where}: ${m.message}`.slice(0, 140));
     else if (m.type === "audio_state") {
@@ -492,6 +511,7 @@
         lines.push(
           `- **Tổng lượt dịch:** ${stSummary.total} (thành công ${stSummary.succeeded}, lỗi ${stSummary.failed})`,
           `- **Model đã dùng:** ${stSummary.models.join(", ") || settings?.model || "?"} · **Soniox:** ${settings?.sonioxModel || "stt-rt-v6"}`,
+          `- **Micro phụ đề:** ${describeMic(micInfo)}${micInfo?.meet ? ` · (micro Meet: khử vọng ${onOff(micInfo.meet.echoCancellation)}, lọc ồn ${onOff(micInfo.meet.noiseSuppression)})` : ""}`,
           `- **Độ trễ TTFT (p50 / p95):** ${stSummary.ttftP50 ?? "–"} ms / ${stSummary.ttftP95 ?? "–"} ms · **Tổng E2E (p50 / p95):** ${stSummary.e2eP50 ?? "–"} ms / ${stSummary.e2eP95 ?? "–"} ms`,
           `- **Cảnh báo:** lệch số ${stSummary.numMismatch} · câu chưa trọn ${stSummary.incomplete}`,
           "",
@@ -526,6 +546,7 @@
         sessionId: currentSessionId || null,
         exportedAt: new Date().toISOString(),
         stats: quickStats(benchLogs),
+        mic: micInfo,
       };
       const payload = [JSON.stringify(summaryRow), ...benchLogs.map((e) => JSON.stringify(e))].join("\n") + "\n";
       const a = document.createElement("a");

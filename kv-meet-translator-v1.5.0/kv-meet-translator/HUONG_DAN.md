@@ -1,4 +1,20 @@
-# KV Meet Translator — Dịch họp Hàn–Việt cho Google Meet (v1.6.1)
+# KV Meet Translator — Dịch họp Hàn–Việt cho Google Meet (v1.6.2)
+
+**Có gì mới ở v1.6.2**
+- **Thu âm micro rõ hơn khi đang họp:** trước đây extension dùng bản sao micro của Meet. Khi đã vào họp,
+  micro này bị khử tiếng vọng và lọc ồn mạnh (giọng bị nén, méo, mất âm cuối) nên Soniox nghe kém hơn hẳn lúc
+  chưa vào họp. Nay extension mở **micro riêng cho phụ đề**: tắt lọc ồn, tự chỉnh âm lượng, khử tiếng vọng tùy chọn.
+  - Đeo tai nghe: vào Cài đặt, **tắt "Khử tiếng vọng"** để giọng rõ nhất.
+  - Nghe bằng loa: giữ "Khử tiếng vọng" bật để giọng đối tác không lọt vào micro.
+  - Không mở được micro riêng thì tự dùng micro của Meet. Có thể chọn lại "Dùng chung micro của Meet" trong Cài đặt.
+  - Thanh trạng thái và đầu biên bản .md ghi rõ micro đang dùng (khử vọng / lọc ồn bật hay tắt) để đối chiếu.
+- **Địa danh Hàn – Việt có sẵn cho Soniox:** Seoul, Busan, Daejeon, Incheon, Hàn Quốc, Hà Nội, Đà Nẵng, KAIST…
+  được gửi sẵn (sau từ khóa của bạn) để nhận dạng giọng nói viết đúng tên. Tên khác: thêm vào ô Từ khóa,
+  ví dụ `서울,Seoul`.
+- **Xưng hô anh/em:** thêm ô **Tôi xưng là** và **Tôi gọi đối tác là** (ví dụ: anh – em). Khi đó "Em ăn cơm chưa?"
+  được dịch là hỏi đối tác (밥 먹었어요?), không còn thành "tôi ăn cơm chưa", và câu tiếng Hàn của đối tác được dịch
+  sang tiếng Việt với "em" (đối tác) – "anh" (bạn). Để trống thì model tự suy theo câu: câu hỏi về việc của người
+  nghe thì anh/em là "bạn".
 
 **Có gì mới ở v1.6.1**
 - **Sửa lỗi tách người nói cắt vụn câu:** Soniox đôi khi gán nhầm người nói cho một mảnh chữ giữa câu

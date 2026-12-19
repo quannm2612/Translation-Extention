@@ -14,6 +14,7 @@ import { translationDirection, buildSystemPrompt, buildUserMessage } from "./cor
 import { parseSonioxMessage, buildStartRequest, DEFAULT_SONIOX_MODEL, KEEPALIVE_MESSAGE } from "./core/soniox.js";
 import { providerOf, buildRequest, readStreamEvent, classifyHttpError, PROVIDER_NAMES, KEY_FIELDS } from "./core/providers.js";
 import { buildBenchEntry } from "./core/bench_log.js";
+import { placeTerms } from "./core/places.js";
 
 const SONIOX_WS = "wss://stt-rt.soniox.com/transcribe-websocket";
 const SONIOX_TEMP_KEY = "https://api.soniox.com/v1/auth/temporary-api-key";
@@ -44,6 +45,13 @@ export const DEFAULT_SETTINGS = {
   // Lưu dự phòng 500 câu gần nhất xuống bộ nhớ trình duyệt: nội dung họp nằm lại trên máy → mặc định TẮT
   benchPersist: false,
   followMeetMute: true, // tắt micro trong Meet → không gửi giọng bạn đi dịch
+  // Micro cho phụ đề: "own" = micro riêng ít xử lý (Meet khử vọng + lọc ồn mạnh khi đang họp làm nhận dạng
+  // kém hẳn), "meet" = bản sao micro của Meet như các bản trước
+  micCapture: "own",
+  micEchoCancel: true, // khử tiếng vọng cho micro riêng: cần khi nghe bằng loa; đeo tai nghe thì tắt
+  // Xưng hô tiếng Việt: anh/chị/em... vừa có thể là "tôi" vừa có thể là "bạn" → khai báo để dịch đúng người
+  pronounSelf: "", // tôi xưng là (ví dụ: anh)
+  pronounPartner: "", // tôi gọi đối tác là (ví dụ: em)
   // Yêu cầu dịch treo (mạng chập chờn, máy chủ không trả lời) thì bỏ để hàng đợi không bị đứng
   translateIdleMs: 10000, // tối đa bao lâu không nhận thêm dữ liệu nào
   translateTotalMs: 30000, // tối đa cho cả một câu
@@ -293,7 +301,8 @@ class Session {
         language: this.language,
         model: settings.sonioxModel || DEFAULT_SONIOX_MODEL,
         strict: settings.sonioxStrict !== false && !settings.allowForeignTerms,
-        glossaryTerms: sttTerms(glossaryEntries, hintLangs),
+        // Từ khóa của người dùng trước (ưu tiên khi cắt ở 150 từ), sau đó là địa danh Hàn–Việt có sẵn
+        glossaryTerms: [...sttTerms(glossaryEntries, hintLangs), ...placeTerms(hintLangs)],
         meetingContext: settings.meetingContext || "",
         diarize: this.stream === "remote" && settings.diarizeRemote !== false,
       })));
@@ -616,6 +625,9 @@ async function translateStream(job, ctrl) {
         isIncomplete: sentence.isFallback,
         hasContext: context.length > 0,
         meetingContext: settings.meetingContext || "",
+        speakerIsMe: sentence.stream === "mic",
+        pronounSelf: settings.pronounSelf || "",
+        pronounPartner: settings.pronounPartner || "",
       }),
       userText: buildUserMessage(sentence.text, context),
     });

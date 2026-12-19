@@ -36,6 +36,7 @@ const DEFAULTS = {
   glossaryCsv: "", meetingContext: "", saveTranscript: true,
   sonioxModel: DEFAULT_SONIOX_MODEL, sonioxStrict: true, allowForeignTerms: false, diarizeRemote: false,
   enableBenchLog: true, benchPersist: false, followMeetMute: true,
+  micCapture: "own", micEchoCancel: true, pronounSelf: "", pronounPartner: "",
 };
 let stored = {};
 let sonioxModels = SONIOX_MODELS;
@@ -134,6 +135,10 @@ async function load() {
   $("allowForeignTerms").checked = !!s.allowForeignTerms;
   $("diarizeRemote").checked = s.diarizeRemote === true;
   $("followMute").checked = s.followMeetMute !== false;
+  $("micCapture").value = s.micCapture === "meet" ? "meet" : "own";
+  $("micEchoCancel").checked = s.micEchoCancel !== false;
+  $("pronounSelf").value = s.pronounSelf || "";
+  $("pronounPartner").value = s.pronounPartner || "";
   $("enableBenchLog").checked = s.enableBenchLog !== false;
   $("benchPersist").checked = s.benchPersist === true;
   fillSonioxModels(s.sonioxModel);
@@ -213,6 +218,10 @@ $("save").addEventListener("click", async () => {
   latest.allowForeignTerms = $("allowForeignTerms").checked;
   latest.diarizeRemote = $("diarizeRemote").checked;
   latest.followMeetMute = $("followMute").checked;
+  latest.micCapture = $("micCapture").value === "meet" ? "meet" : "own";
+  latest.micEchoCancel = $("micEchoCancel").checked;
+  latest.pronounSelf = $("pronounSelf").value.trim().toLowerCase().slice(0, 12);
+  latest.pronounPartner = $("pronounPartner").value.trim().toLowerCase().slice(0, 12);
   latest.enableBenchLog = $("enableBenchLog").checked;
   latest.benchPersist = $("benchPersist").checked;
   const update = { settings: latest };
