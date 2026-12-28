@@ -11,7 +11,10 @@ export function isRetryable(code) {
 }
 
 export function parseSonioxMessage(data) {
-  const out = { finalTokens: [], partial: "", endpoint: false, finished: !!data.finished, error: null };
+  const out = {
+    finalTokens: [], partial: "", endpoint: false, finished: !!data.finished, error: null,
+    procMs: Number.isFinite(data.total_audio_proc_ms) ? data.total_audio_proc_ms : null, // Soniox đã nghe tới đâu
+  };
   if (data.error_code || data.error_type) {
     out.error = {
       code: parseInt(data.error_code, 10) || null,
@@ -34,6 +37,7 @@ export function parseSonioxMessage(data) {
     if (t.is_final) {
       const tok = { text, isFinal: true, language: t.language || null };
       if (t.speaker != null && t.speaker !== "") tok.speaker = String(t.speaker);
+      if (Number.isFinite(t.start_ms)) tok.startMs = t.start_ms;
       out.finalTokens.push(tok);
     }
     else out.partial += text;

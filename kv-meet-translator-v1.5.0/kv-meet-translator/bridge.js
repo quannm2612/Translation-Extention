@@ -15,6 +15,8 @@
     incomplete: ["Chưa trọn câu", "#FBBF24"],
     unknown_lang: ["Ngôn ngữ không hỗ trợ", "#9CA3AF"],
     translation_error: ["Chưa dịch", "#F87171"],
+    suspicious: ["⚠ Bản dịch có thể sai", "#FBBF24"],
+    crosstalk: ["Tiếng loa lọt vào micro", "#9CA3AF"],
   };
   const LANGS = [["auto", "Tự động 2 chiều"], ["ko", "Tiếng Hàn"], ["vi", "Tiếng Việt"]];
 
@@ -481,7 +483,8 @@
       return Math.round(sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))]);
     }
 
-    function quickStats(entries) {
+    function quickStats(allEntries) {
+      const entries = allEntries.filter((e) => e.type !== "crosstalk"); // câu bị bỏ không phải lượt dịch
       const ok = entries.filter((e) => !e.error && !(e.flags || []).includes("translation_error"));
       const ttfts = ok.map((e) => e.metrics?.ttftMs).filter((v) => typeof v === "number" && v >= 0).sort((a, b) => a - b);
       const e2es = ok.map((e) => e.metrics?.totalE2eMs).filter((v) => typeof v === "number" && v >= 0).sort((a, b) => a - b);
@@ -524,6 +527,7 @@
         lines.push(`**${i.speaker}** (${i.sourceLang}${i.targetLang ? "→" + i.targetLang : ""})${tag}: ${i.sourceText}`);
         if (i.final && !i.error && i.translatedText) lines.push(`> ${i.translatedText}`);
         else if (!i.final) lines.push("> _Chưa dịch xong_");
+        else if (i.skipped) lines.push(`> _(${i.skipped})_`);
         else if (i.error) lines.push(`> _(Lỗi: ${i.error})_`);
         if (i.flags.length) lines.push(`> _${i.flags.map((f) => BADGES[f]?.[0] || f).join(", ")}_`);
         lines.push("");
@@ -610,7 +614,7 @@
       const tgt = el("div", i.translatedText ? "tgt" : "ital");
       tgt.style.fontSize = `${i.translatedText ? settings.fontTarget : settings.fontSource}px`;
       if (i.translatedText) { tgt.style.color = color; tgt.textContent = i.translatedText + (i.final ? "" : " …"); }
-      else tgt.textContent = i.final ? `(${i.error || "chưa dịch"})` : i.progress || "Đang dịch…";
+      else tgt.textContent = i.final ? `(${i.skipped || i.error || "chưa dịch"})` : i.progress || "Đang dịch…";
       box.append(tgt);
       if (i.final && i.flags.includes("translation_error")) {
         const retry = el("button", "retry", "↻ Dịch lại");

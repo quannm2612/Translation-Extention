@@ -1,4 +1,17 @@
-# KV Meet Translator — Dịch họp Hàn–Việt cho Google Meet (v1.6.3)
+# KV Meet Translator — Dịch họp Hàn–Việt cho Google Meet (v1.6.4)
+
+**Có gì mới ở v1.6.4**
+- **Soniox bị kẹt thì tự mở phiên mới:** khi có tiếng nói mà khoảng 10 giây không ra chữ nào, hoặc khi Soniox lặp mãi một câu.
+  Vẫn im thì thử lại sau 20, 40 rồi 60 giây một lần.
+- **Ô "Tên người, nơi hay nhắc tới":** ghi cả hai cách viết, ví dụ `Tuấn (뚜언), Minji (민지)`. Gửi cho Soniox và model dịch.
+  Chỉ ghi tên; ghi thêm chủ đề dễ làm các câu khác bị dịch lệch theo chủ đề đó.
+- **Model dự phòng (mặc định không dùng):** câu nào model chính báo lỗi, quá 4 giây chưa ra chữ hoặc trả bản dịch hỏng thì
+  gửi sang model dự phòng. Cần có API key của hãng đó; nên chọn hãng khác với model chính.
+- **Chặn bản dịch hỏng:** model kèm lời giải thích hoặc dịch luôn cả câu trước thì được dịch lại. Dịch lại vẫn hỏng thì hiện
+  với nhãn "Bản dịch có thể sai".
+- **Nghe bằng loa không bị dịch hai lần:** tiếng đối tác lọt vào micro không được dịch nữa. Câu bị bỏ vẫn hiện với nhãn
+  "Tiếng loa lọt vào micro"; nếu thật ra là bạn nói thì bấm ↻. Bỏ nhầm nhiều thì tắt trong Cài đặt.
+- **Thêm địa danh có sẵn:** Icheon, Haeundae, Hongdae, Myeongdong, Itaewon, Gangneung, Hội An, Phú Quốc, Sài Gòn…
 
 **Có gì mới ở v1.6.3**
 - **Claude dịch không "suy nghĩ" trước:** Haiku 5.5 mặc định có thể suy nghĩ rồi mới trả lời, làm chữ đầu hiện chậm.
@@ -53,7 +66,7 @@
 2. Tải lại tab Meet sau khi cập nhật. Mở **☰ → Cài đặt**. Kiểm tra key Soniox, nhập [Gemini API key](https://aistudio.google.com/apikey), chọn **Gemini 3.8 Flash** ở mục Model dịch và bấm **Lưu**. Nếu đang tạm dừng, bấm ▶.
 3. Thử nói một câu ngắn, ví dụ “Hôm nay chúng ta họp lúc ba giờ”. Có thể đổi lại Claude hoặc GPT trong Cài đặt.
 
-Dữ liệu gửi đi: Soniox nhận âm thanh, toàn bộ danh sách từ khóa và ô *Bối cảnh cuộc họp*. Chỉ hãng dịch được chọn nhận câu cần dịch, các từ khóa có trong câu, ô *Bối cảnh cuộc họp* và tối đa 12 câu gốc trong 3 phút gần nhất của **cả hai bên** làm ngữ cảnh. Không tự đổi hãng khi lỗi. Câu đã xếp hàng tiếp tục dùng model đã chọn khi chốt câu.
+Dữ liệu gửi đi: Soniox nhận âm thanh, toàn bộ danh sách từ khóa, ô *Tên người, nơi hay nhắc tới* và ô *Bối cảnh cuộc họp*. Chỉ hãng dịch được chọn nhận câu cần dịch, các từ khóa có trong câu, ô *Tên người, nơi hay nhắc tới*, ô *Bối cảnh cuộc họp* và tối đa 12 câu gốc trong 3 phút gần nhất của **cả hai bên** làm ngữ cảnh. Chỉ đổi sang hãng khác khi bạn đã chọn *Model dự phòng*: câu nào phải dùng dự phòng thì hãng đó cũng nhận đúng các dữ liệu trên. Câu đã xếp hàng tiếp tục dùng model đã chọn khi chốt câu.
 
 **Khi nghe được nhưng chưa thấy bản dịch**
 

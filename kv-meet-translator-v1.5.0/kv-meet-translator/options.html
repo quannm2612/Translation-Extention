@@ -62,6 +62,8 @@
   <option value="meet">Dùng chung micro của Meet (như bản cũ)</option>
 </select>
 <label class="check"><input id="micEchoCancel" type="checkbox"> Khử tiếng vọng cho micro phụ đề (bật khi nghe bằng loa; đeo tai nghe thì tắt để giọng rõ nhất)</label>
+<label class="check"><input id="dropCrosstalk" type="checkbox"> Không dịch lại tiếng đối tác lọt từ loa vào micro (khuyên dùng khi nghe bằng loa)</label>
+<div class="hint">Câu bị bỏ vẫn hiện với nhãn "Tiếng loa lọt vào micro"; nếu thật ra là bạn nói thì bấm ↻ để dịch.</div>
 <div class="hint">Khi đang họp, micro của Meet bị khử vọng và lọc ồn mạnh nên giọng bị nén/méo, Soniox nghe kém hơn lúc chưa vào họp. Micro riêng tắt lọc ồn và chỉ khử vọng khi bạn chọn. Không mở được micro riêng thì extension tự dùng micro của Meet. Thông tin micro đang dùng hiện ở thanh trạng thái và trong biên bản .md.</div>
 
 <h2>Dịch & Bối cảnh chuyên môn</h2>
@@ -80,6 +82,10 @@
   </div>
 </div>
 
+<label for="fallbackModel">Model dự phòng (khi model chính lỗi hoặc quá 4 giây chưa ra chữ)</label>
+<select id="fallbackModel"></select>
+<div class="hint" id="fallbackHint"></div>
+
 <div class="row">
   <div><label for="pronounSelf">Tôi xưng là</label><input id="pronounSelf" list="pronounList" placeholder="tự động — ví dụ: anh"></div>
   <div><label for="pronounPartner">Tôi gọi đối tác là</label><input id="pronounPartner" list="pronounList" placeholder="tự động — ví dụ: em"></div>
@@ -89,6 +95,10 @@
   <option value="chú"><option value="bác"><option value="bạn"><option value="mình">
 </datalist>
 <div class="hint">Giúp dịch đúng người: với "anh" – "em", câu "Em ăn cơm chưa?" được dịch là hỏi đối tác (밥 먹었어요?), và câu tiếng Hàn của đối tác được dịch sang tiếng Việt với "em" (họ) – "anh" (bạn). Để trống thì model tự suy theo câu và ngữ cảnh.</div>
+
+<label for="knownNames">Tên người, nơi hay nhắc tới (tối đa 300 ký tự)</label>
+<input id="knownNames" maxlength="300" placeholder="Ví dụ: Tuấn (뚜언), Minji (민지), Giáo sư Kim (김 교수님)">
+<div class="hint">Ghi cả hai cách viết Việt và Hàn trong ngoặc. Chỉ ghi tên, không ghi chủ đề. Gửi cho Soniox và hãng dịch.</div>
 
 <label for="meetingContext">Bối cảnh cuộc họp & Quan hệ xưng hô (gửi cho cả Soniox STT lẫn model dịch)</label>
 <textarea id="meetingContext" class="short" placeholder="Ví dụ: Họp nghiên cứu điện tử công suất (LLC converter, GaN MOSFET) tại lab KAIST. Đối tác là Giáo sư hướng dẫn, xưng hô tiếng Việt: Thầy – em."></textarea>

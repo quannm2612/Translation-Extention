@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KV Meet Translator – Dịch họp Hàn-Việt",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Phụ đề dịch hai chiều Hàn–Việt thời gian thực cho Google Meet (Soniox stt-rt-v6 + Gemini / Claude / GPT, có log benchmark).",
   "minimum_chrome_version": "120",
   "icons": {

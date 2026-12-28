@@ -145,13 +145,14 @@ export function summarizeBenchLogs(entries = []) {
 }
 
 export function formatBenchJsonl(entries = [], extraMeta = {}) {
-  const utterances = entries.filter((e) => e && e.type === "utterance");
+  // "crosstalk": câu bị bỏ vì là tiếng loa lọt vào micro — giữ trong file để kiểm tra, không tính vào thống kê
+  const rows = entries.filter((e) => e && (e.type === "utterance" || e.type === "crosstalk"));
   const summary = {
     v: 1,
     type: "session_summary",
     exportedAt: new Date().toISOString(),
     ...extraMeta,
-    summary: summarizeBenchLogs(utterances),
+    summary: summarizeBenchLogs(rows),
   };
-  return [JSON.stringify(summary), ...utterances.map((e) => JSON.stringify(e))].join("\n") + "\n";
+  return [JSON.stringify(summary), ...rows.map((e) => JSON.stringify(e))].join("\n") + "\n";
 }

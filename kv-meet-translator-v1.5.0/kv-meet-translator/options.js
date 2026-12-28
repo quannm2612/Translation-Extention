@@ -30,6 +30,12 @@ customOpt.value = CUSTOM_MODEL_VALUE;
 customOpt.textContent = "Khác — tự nhập mã model...";
 $("model").append(customOpt);
 
+// Model dự phòng: cùng danh sách, thêm "không dùng"
+const noFallback = document.createElement("option");
+noFallback.value = "";
+noFallback.textContent = "Không dùng";
+$("fallbackModel").append(noFallback, ...[...$("model").querySelectorAll("optgroup")].map((g) => g.cloneNode(true)));
+
 const DEFAULTS = {
   streams: { remote: { enabled: true, language: "ko", label: "Đối tác" }, mic: { enabled: true, language: "vi", label: "Tôi" } },
   register: "haeyo", model: "claude-haiku-5-5", maxConcurrent: 3, fontSource: 14, fontTarget: 18,
@@ -37,6 +43,7 @@ const DEFAULTS = {
   sonioxModel: DEFAULT_SONIOX_MODEL, sonioxStrict: true, allowForeignTerms: false, diarizeRemote: false,
   enableBenchLog: true, benchPersist: false, followMeetMute: true,
   micCapture: "own", micEchoCancel: true, pronounSelf: "", pronounPartner: "",
+  knownNames: "", fallbackModel: "", dropCrosstalk: true,
 };
 let stored = {};
 let sonioxModels = SONIOX_MODELS;
@@ -84,6 +91,21 @@ function updateHint() {
     ? `Dùng key ${PROVIDER_NAMES[provider]}.`
     : `⚠ Model này cần API key ${PROVIDER_NAMES[provider]} — nhập ở mục API key phía trên.`;
   $("modelHint").style.color = has ? "#6B7280" : "#FBBF24";
+  updateFallbackHint();
+}
+
+function updateFallbackHint() {
+  const id = $("fallbackModel").value;
+  const h = $("fallbackHint");
+  const provider = id && providerOf(id);
+  const has = id && (!!stored[KEY_FIELDS[provider]] || !!$(KEY_FIELDS[provider]).value.trim());
+  let warn = "";
+  if (id && id === currentModelId()) warn = "⚠ Trùng với model chính nên không có tác dụng — nên chọn model của hãng khác.";
+  else if (id && !has) warn = `⚠ Cần API key ${PROVIDER_NAMES[provider]} thì model dự phòng mới chạy.`;
+  h.textContent = warn || (id
+    ? `Câu nào model chính không dịch được sẽ được gửi (kèm ngữ cảnh) cho ${PROVIDER_NAMES[provider]}.`
+    : "Nên chọn model của hãng khác với model chính. Để trống thì chỉ thử lại model chính một lần.");
+  h.style.color = warn ? "#FBBF24" : "#6B7280";
 }
 
 function mergeSettings(raw) {
@@ -139,6 +161,9 @@ async function load() {
   $("micEchoCancel").checked = s.micEchoCancel !== false;
   $("pronounSelf").value = s.pronounSelf || "";
   $("pronounPartner").value = s.pronounPartner || "";
+  $("knownNames").value = s.knownNames || "";
+  $("fallbackModel").value = MODELS.some((m) => m.id === s.fallbackModel) ? s.fallbackModel : "";
+  $("dropCrosstalk").checked = s.dropCrosstalk !== false;
   $("enableBenchLog").checked = s.enableBenchLog !== false;
   $("benchPersist").checked = s.benchPersist === true;
   fillSonioxModels(s.sonioxModel);
@@ -152,6 +177,7 @@ async function load() {
 load();
 $("model").addEventListener("change", updateHint);
 $("customModel").addEventListener("input", updateHint);
+$("fallbackModel").addEventListener("change", updateFallbackHint);
 for (const k of Object.values(KEY_FIELDS)) $(k).addEventListener("input", updateHint);
 $("sonioxModel").addEventListener("change", updateSonioxHint);
 
@@ -222,6 +248,9 @@ $("save").addEventListener("click", async () => {
   latest.micEchoCancel = $("micEchoCancel").checked;
   latest.pronounSelf = $("pronounSelf").value.trim().toLowerCase().slice(0, 12);
   latest.pronounPartner = $("pronounPartner").value.trim().toLowerCase().slice(0, 12);
+  latest.knownNames = $("knownNames").value.trim().slice(0, 300);
+  latest.fallbackModel = $("fallbackModel").value;
+  latest.dropCrosstalk = $("dropCrosstalk").checked;
   latest.enableBenchLog = $("enableBenchLog").checked;
   latest.benchPersist = $("benchPersist").checked;
   const update = { settings: latest };

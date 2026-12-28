@@ -218,9 +218,12 @@ export class SegmentBuilder {
   }
 
   _finalize(nowS, fallback, reason = "endpoint") {
+    const { ko, vi, other } = this.votes;
     const sentence = {
       text: this.currentText,
       language: this.detectedLanguage(),
+      // Ngôn ngữ Soniox nghe ra (có thể khác ngôn ngữ đã đặt cho luồng); null = không rõ
+      heardLanguage: ko + vi > other && ko !== vi ? (ko > vi ? "ko" : "vi") : null,
       isFallback: fallback,
       reason,
       speakerTag: this.activeSpeaker,

@@ -15,10 +15,15 @@ import { parseSonioxMessage, buildStartRequest, DEFAULT_SONIOX_MODEL, KEEPALIVE_
 import { providerOf, buildRequest, readStreamEvent, classifyHttpError, isThinkingParamError, PROVIDER_NAMES, KEY_FIELDS } from "./core/providers.js";
 import { buildBenchEntry } from "./core/bench_log.js";
 import { placeTerms } from "./core/places.js";
+import { knownNameTerms } from "./core/names.js";
+import { pcmLevel, SilentGuard, RepeatGuard } from "./core/stt_guard.js";
+import { CrosstalkFilter } from "./core/crosstalk.js";
+import { suspiciousTranslation } from "./core/translation_check.js";
 
 const SONIOX_WS = "wss://stt-rt.soniox.com/transcribe-websocket";
 const SONIOX_TEMP_KEY = "https://api.soniox.com/v1/auth/temporary-api-key";
 const AUDIO_BUFFER_CHUNKS = 100; // 10 giây × 10 khung/giây
+const PCM_BYTES_PER_MS = 32; // 16 kHz, 16 bit, một kênh
 const MAX_BACKOFF_S = 30;
 const STABLE_SESSION_MS = 10000; // phiên Soniox mở được chừng này thì coi là chạy tốt
 const KEEPALIVE_AFTER_MS = 8000; // Soniox đóng phiên sau 20 s không nhận gì
@@ -53,6 +58,11 @@ export const DEFAULT_SETTINGS = {
   // Xưng hô tiếng Việt: anh/chị/em... vừa có thể là "tôi" vừa có thể là "bạn" → khai báo để dịch đúng người
   pronounSelf: "", // tôi xưng là (ví dụ: anh)
   pronounPartner: "", // tôi gọi đối tác là (ví dụ: em)
+  knownNames: "", // tên người, nơi hay nhắc tới: "Tuấn (뚜언), Minji (민지)" → Soniox + prompt dịch
+  // Model dự phòng: "" = không dùng. Model chính lỗi hoặc quá translateFirstTokenMs chưa ra chữ → câu đó gửi model này
+  fallbackModel: "",
+  translateFirstTokenMs: 4000,
+  dropCrosstalk: true, // bỏ câu ở micro khi đó là tiếng đối tác lọt từ loa (câu vẫn hiện, bấm ↻ để dịch)
   // Yêu cầu dịch treo (mạng chập chờn, máy chủ không trả lời) thì bỏ để hàng đợi không bị đứng
   translateIdleMs: 10000, // tối đa bao lâu không nhận thêm dữ liệu nào
   translateTotalMs: 30000, // tối đa cho cả một câu
@@ -101,6 +111,7 @@ const CONTEXT_WINDOW_MS = 3 * 60 * 1000;
 const CONTEXT_LINE_CHARS = 200; // câu dài: giữ phần cuối
 const DIALOGUE_HISTORY_MAX = 40;
 const recentDialogue = [];
+const crosstalk = new CrosstalkFilter();
 let currentSessionId = `sess-${Date.now().toString(36)}`;
 
 // Bộ đệm log benchmark lưu phòng hờ vào storage.local (tối đa 500 câu gần nhất) phòng khi đóng tab Meet quên tải.
@@ -162,7 +173,7 @@ function updateActionBadge() {
 }
 
 const sttFingerprint = (s) =>
-  `${s.sonioxModel}|${s.sonioxStrict}|${!!s.allowForeignTerms}|${s.diarizeRemote !== false}|${(s.meetingContext || "").trim()}|${(s.glossaryCsv || "").trim()}`;
+  `${s.sonioxModel}|${s.sonioxStrict}|${!!s.allowForeignTerms}|${s.diarizeRemote !== false}|${(s.meetingContext || "").trim()}|${(s.glossaryCsv || "").trim()}|${(s.knownNames || "").trim()}`;
 
 async function loadState() {
   const data = await chrome.storage.local.get(["settings"]);
@@ -179,6 +190,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     recentBenchRing = [];
     benchDirty = false;
   }
+  // Đổi key hoặc cài đặt → thử lại các model từng báo lỗi cấu hình
+  if (area === "local" && (changes.settings || Object.values(KEY_FIELDS).some((k) => changes[k]))) disabledModels.clear();
   if (area === "local" && changes.settings) {
     const beforeStt = sttFingerprint(settings);
     loadState().then(() => {
@@ -220,7 +233,7 @@ class Session {
     this.attempt = 0;
     this.openedAt = 0;
     this.buffer = []; // âm thanh giữ tạm khi mất kết nối (tối đa 10 giây)
-    this.builder = new SegmentBuilder({ language: this.language, stream, speaker: this.cfg.label });
+    this.builder = this._newBuilder();
     this.silenceTimer = setInterval(() => this._tick(), 100);
     this.retryTimer = null;
     this.gen = 0; // mỗi lần kết nối có một số thế hệ; kết nối của thế hệ cũ tự bỏ
@@ -229,11 +242,19 @@ class Session {
     this.draftSince = 0;
     this.seenSpeakers = new Set();
     this.confirmed = false; // Soniox đã trả lời bình thường trong kết nối này chưa
+    this.silence = new SilentGuard();
+    this.repeat = new RepeatGuard();
+    this.rotated = false; // phiên tới được mở vì phiên trước bị kẹt
+    this.sentMs = 0; // âm thanh đã gửi trong kết nối này, và Soniox đã nghe tới đâu
+    this.procMs = null;
+    this.procAt = 0;
     this.unconfirmed = []; // âm thanh đã gửi mà chưa được xác nhận → kết nối hỏng thì gửi lại
     this._connect();
   }
 
   get label() { return settings.streams[this.stream].label; }
+
+  _newBuilder() { return new SegmentBuilder({ language: this.language, stream: this.stream, speaker: this.label }); }
 
   /** Bỏ kết nối hiện tại (đang mở HOẶC đang kết nối dở) mà không kích hoạt tự kết nối lại. */
   _detach() {
@@ -256,6 +277,13 @@ class Session {
     this.fatal = false;
     this.attempt = 0;
     this._connect();
+  }
+
+  /** Phiên đang mở nhưng bị kẹt → mở phiên mới. Âm thanh trong lúc nối được giữ lại rồi gửi bù. */
+  _rotate(reason) {
+    status("reconnecting", `${this.label}: ${reason} — đang mở phiên mới`);
+    this.rotated = true;
+    this.restart();
   }
 
   async _connect() {
@@ -304,6 +332,10 @@ class Session {
       // KHÔNG đặt lại this.attempt ở đây: Soniox bận (429/503) vẫn nhận kết nối rồi đóng ngay, đặt lại lúc này thì
       // nối lại mỗi giây một lần mãi mãi. Chỉ đặt lại khi phiên đã chạy được (onmessage / onclose).
       this.confirmed = false;
+      if (!this.rotated) this.silence.words();
+      this.rotated = false;
+      this.repeat.reset();
+      this.procMs = null;
       // Mỗi phiên Soniox mới đánh số người nói lại từ đầu → không giữ nhãn của phiên trước
       this.seenSpeakers = new Set();
       const hintLangs = this.language === "auto" ? ["ko", "vi"] : [this.language];
@@ -311,8 +343,8 @@ class Session {
         language: this.language,
         model: settings.sonioxModel || DEFAULT_SONIOX_MODEL,
         strict: settings.sonioxStrict !== false && !settings.allowForeignTerms,
-        // Từ khóa của người dùng trước (ưu tiên khi cắt ở 150 từ), sau đó là địa danh Hàn–Việt có sẵn
-        glossaryTerms: [...sttTerms(glossaryEntries, hintLangs), ...placeTerms(hintLangs)],
+        // Tên riêng và từ khóa của người dùng trước (ưu tiên khi cắt ở 150 từ), sau đó là địa danh Hàn–Việt có sẵn
+        glossaryTerms: [...knownNameTerms(settings.knownNames, hintLangs), ...sttTerms(glossaryEntries, hintLangs), ...placeTerms(hintLangs)],
         meetingContext: settings.meetingContext || "",
         diarize: this.stream === "remote" && settings.diarizeRemote !== false,
       })));
@@ -320,6 +352,7 @@ class Session {
       // Gửi bù âm thanh giữ tạm trong lúc mất kết nối
       const buffered = this.buffer.splice(0);
       this.unconfirmed = [...buffered];
+      this.sentMs = buffered.reduce((a, b) => a + b.length / PCM_BYTES_PER_MS, 0);
       for (const chunk of buffered) { try { ws.send(chunk); } catch (_) { break; } }
       status("recording", `${this.label}: đang nghe (${{ ko: "tiếng Hàn", vi: "tiếng Việt", auto: "tự động 2 chiều" }[this.language]})`);
       toOwner({ type: "session", stream: this.stream, openedAt: this.openedAt });
@@ -339,6 +372,15 @@ class Session {
         this.unconfirmed = [];
       }
       if (parsed.finalTokens.length || parsed.partial) this.attempt = 0; // ra chữ = phiên chạy tốt
+      if (parsed.procMs != null) { this.procMs = parsed.procMs; this.procAt = Date.now(); }
+      if (parsed.partial.trim() || parsed.finalTokens.some((x) => x.text.trim())) this.silence.words();
+      for (const token of parsed.finalTokens) this.repeat.addToken(token);
+      if (parsed.endpoint && this.repeat.endpoint()) {
+        // Soniox lặp mãi một câu và bỏ mất lời nói thật: bỏ chữ của phiên này, mở phiên mới
+        this.builder = this._newBuilder();
+        this._rotate("Soniox bị kẹt, lặp một câu");
+        return;
+      }
       const t = nowS();
       if (parsed.partial !== this.draft || parsed.finalTokens.length || parsed.endpoint) {
         this.draft = parsed.partial;
@@ -411,13 +453,35 @@ class Session {
       }), targetPort);
       return;
     }
-    enqueueTranslation(sentence);
+    enqueueTranslation(sentence, this._isLeak(sentence));
     toOwner({ type: "partial", stream: this.stream, text: (this.builder.currentText + this.draft).trim() });
+  }
+
+  /** Câu này là tiếng đối tác từ loa lọt vào micro? Câu của đối tác tới sau thì rút lại câu lọt đã gửi dịch. */
+  _isLeak(sentence) {
+    if (settings.dropCrosstalk === false) return false;
+    sentence.heardId = ++heardCounter;
+    const r = crosstalk.add({
+      id: sentence.heardId, stream: this.stream, text: sentence.text,
+      startMs: sentence.startS * 1000, endMs: sentence.speechEndS * 1000, heardLanguage: sentence.heardLanguage,
+    }, { mic: settings.streams.mic.language, remote: settings.streams.remote.language });
+    if (r.withdraw != null) withdrawLeak(r.withdraw);
+    return !!r.drop;
+  }
+
+  /** Có tiếng nói mà Soniox không ra chữ → mở phiên mới. Mạng chậm thì chữ chỉ tới muộn, không phải kẹt. */
+  _watchSilence(ms, level) {
+    if (!this.silence.add(ms, level)) return;
+    if (this.procMs == null || Date.now() - this.procAt > 3000 || this.sentMs - this.procMs > 2000) return;
+    this.silence.restarted();
+    this._rotate("có tiếng nói mà Soniox không ra chữ");
   }
 
   sendAudio(b64) {
     if (this.fatal || !this.running) return;
     const bytes = base64ToBytes(b64);
+    const level = pcmLevel(bytes);
+    crosstalk.noteLevel(this.stream, Date.now(), level);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(bytes);
@@ -426,6 +490,9 @@ class Session {
           this.unconfirmed.push(bytes);
           if (this.unconfirmed.length > AUDIO_BUFFER_CHUNKS) this.unconfirmed.shift();
         }
+        const ms = bytes.length / PCM_BYTES_PER_MS;
+        this.sentMs += ms;
+        this._watchSilence(ms, level);
         return;
       } catch (_) {}
     }
@@ -437,7 +504,7 @@ class Session {
     this.language = language;
     const leftover = this.builder.flush(nowS());
     this._emit(leftover);
-    this.builder = new SegmentBuilder({ language, stream: this.stream, speaker: this.label });
+    this.builder = this._newBuilder();
     this.restart();
   }
 
@@ -453,6 +520,8 @@ class Session {
 // ---------------------------------------------------------------- Hàng đợi dịch (song song, streaming)
 const queue = [];
 let activeWorkers = 0;
+let heardCounter = 0;
+const LEAK_NOTE = "Nghe lại tiếng đối tác từ loa, không dịch — bấm ↻ nếu là bạn nói";
 
 function makeItem(sentence, order, extra = {}) {
   return {
@@ -487,6 +556,7 @@ function buildLiveContext(forItem, refMs = forItem.speechEndMs) {
       p.id !== forItem.id &&
       p.order < forItem.order &&
       !p.flags?.includes("unknown_lang") &&
+      !p.flags?.includes("crosstalk") &&
       (!p.speechEndMs || !refMs || Math.abs(refMs - p.speechEndMs) < CONTEXT_WINDOW_MS),
     )
     .slice(-CONTEXT_SENTENCES)
@@ -496,12 +566,17 @@ function buildLiveContext(forItem, refMs = forItem.speechEndMs) {
     }));
 }
 
-function enqueueTranslation(sentence) {
+function enqueueTranslation(sentence, isLeak = false) {
   const order = ++orderCounter;
   const targetPort = owner;
   const enqueueAtMs = Date.now();
   const item = makeItem(sentence, order);
   try { item.targetLang = translationDirection(sentence.language)[1]; } catch (_) {}
+  item.heardId = sentence.heardId;
+  if (isLeak) {
+    finishJob({ item, sentence, targetPort, timings: { enqueueAtMs } }, "", LEAK_NOTE);
+    return;
+  }
   pushItem(item, targetPort); // câu gốc hiện NGAY, bản dịch "đang dịch..."
   recentDialogue.push(item);
   if (recentDialogue.length > DIALOGUE_HISTORY_MAX) recentDialogue.shift();
@@ -510,7 +585,7 @@ function enqueueTranslation(sentence) {
 
 // Mỗi lần thử chiếm một chỗ. Lúc chờ thử lại, nhường chỗ cho câu mới.
 const jobs = new Map();
-function finishJob(job, error = "") {
+function finishJob(job, error = "", skipped = "") {
   const { item, sentence, targetPort } = job;
   clearTimeout(job.timer);
   jobs.delete(item.id);
@@ -520,13 +595,17 @@ function finishJob(job, error = "") {
     item.translatedText = "";
     if (!item.flags.includes("translation_error")) item.flags.push("translation_error");
     item.error = error;
+  } else if (skipped) {
+    item.translatedText = "";
+    item.flags.push("crosstalk");
+    item.skipped = skipped;
   }
   const doneAtMs = Date.now();
   item.totalMs = Math.max(0, doneAtMs - item.speechEndMs);
   pushItem(item, targetPort);
   if (sentence) {
     const timings = { ...(job.timings || {}), doneAtMs };
-    persistBenchEntry(buildBenchEntry({
+    const entry = buildBenchEntry({
       sessionId: currentSessionId,
       item,
       sentence,
@@ -536,18 +615,43 @@ function finishJob(job, error = "") {
       timings,
       provider: job.model ? providerOf(job.model) : null,
       retried: !!(job.retried || job.manualRetry),
-      attemptType: job.manualRetry ? "manual_retry" : job.retried ? "auto_retry" : "initial",
-    }), targetPort);
+      attemptType: job.manualRetry ? "manual_retry" : job.usedFallback ? "fallback" : job.retried ? "auto_retry" : "initial",
+    });
+    if (skipped) entry.type = "crosstalk"; // không tính vào thống kê dịch
+    if (job.usedFallback) entry.fallbackFrom = job.primaryModel;
+    persistBenchEntry(entry, targetPort);
   }
 }
 
-function schedule(job) {
+/** Dừng một việc dịch đang chạy / đang chờ rồi kết thúc nó bằng `done`. */
+function cancelJob(job, done) {
+  if (job.controller) {
+    job.onAbort = done;
+    job.controller.abort();
+    return;
+  }
+  const pos = queue.indexOf(job);
+  if (pos >= 0) queue.splice(pos, 1);
+  done(job);
+}
+
+function withdrawLeak(heardId) {
+  const item = recentDialogue.find((p) => p.heardId === heardId);
+  if (!item || item.flags.includes("crosstalk")) return;
+  const job = jobs.get(item.id);
+  if (job) { cancelJob(job, (j) => finishJob(j, "", LEAK_NOTE)); return; }
+  item.flags.push("crosstalk"); // đã dịch xong: giữ bản dịch, chỉ gắn nhãn
+  pushItem(item);
+}
+
+function schedule(job, first = false) {
+  job.primaryModel ??= job.model;
   if (!ports.has(job.targetPort) || paused) {
     finishJob(job, "Đã dừng dịch");
     return;
   }
   jobs.set(job.item.id, job);
-  queue.push(job);
+  if (first) queue.unshift(job); else queue.push(job);
   job.timer = setTimeout(() => {
     const pos = queue.indexOf(job);
     if (pos < 0) return;
@@ -575,13 +679,7 @@ function pump() {
 function stopPending(port) {
   for (const job of jobs.values()) {
     if (port && job.targetPort !== port) continue;
-    if (job.controller) {
-      job.controller.abort();
-      continue;
-    }
-    const pos = queue.indexOf(job);
-    if (pos >= 0) queue.splice(pos, 1);
-    finishJob(job, "Đã dừng dịch");
+    cancelJob(job, (j) => finishJob(j, "Đã dừng dịch"));
   }
 }
 
@@ -597,7 +695,7 @@ function retryItem(port, original) {
     isFallback: original.flags?.includes("incomplete"),
     reason: "manual_retry",
   };
-  const baseFlags = (original.flags || []).filter((f) => f !== "translation_error" && f !== "number_mismatch");
+  const baseFlags = (original.flags || []).filter((f) => !["translation_error", "number_mismatch", "suspicious", "crosstalk"].includes(f));
   const item = makeItem(sentence, original.order, {
     speaker: original.speaker,
     targetLang: translationDirection(sentence.language)[1],
@@ -616,7 +714,18 @@ function retryItem(port, original) {
 // Model Claude không nhận tham số tắt suy nghĩ (lỗi 400) → các câu sau không gửi nữa
 const thinkingRejected = new Set();
 
-async function translateStream(job, ctrl) {
+// Model báo lỗi cấu hình (sai key, hết tiền, sai tên) → bỏ qua, dùng thẳng model dự phòng tới khi sửa cài đặt
+const disabledModels = new Set();
+
+/** Model dự phòng dùng được cho câu này (đã chọn, có key, chưa thử) hoặc null. */
+async function fallbackFor(job) {
+  const model = (settings.fallbackModel || "").trim();
+  if (!model || job.usedFallback || model === job.model || disabledModels.has(model)) return null;
+  return (await getKeys())[providerOf(model)] ? model : null;
+}
+
+/** @param hasFallback còn model dự phòng → không chờ lâu khi chưa có chữ đầu tiên */
+async function translateStream(job, ctrl, hasFallback = false) {
   const { sentence, item, targetPort, model } = job;
   const provider = providerOf(model);
   const started = Date.now();
@@ -637,6 +746,8 @@ async function translateStream(job, ctrl) {
   const idleMs = settings.translateIdleMs || 10000;
   let idleTimer = setTimeout(() => giveUp(`${Math.round(idleMs / 1000)} s không có dữ liệu`), idleMs);
   const kick = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => giveUp(`${Math.round(idleMs / 1000)} s không có dữ liệu`), idleMs); };
+  const firstMs = settings.translateFirstTokenMs || 4000;
+  const firstTimer = hasFallback ? setTimeout(() => giveUp(`quá ${Math.round(firstMs / 1000)} s chưa có chữ đầu`), firstMs) : 0;
   const totalMs = settings.translateTotalMs || 30000;
   const totalTimer = setTimeout(() => giveUp(`quá ${Math.round(totalMs / 1000)} s`), totalMs);
   let reader;
@@ -661,6 +772,7 @@ async function translateStream(job, ctrl) {
         speakerIsMe: sentence.stream === "mic",
         pronounSelf: settings.pronounSelf || "",
         pronounPartner: settings.pronounPartner || "",
+        knownNames: settings.knownNames || "",
       }),
       userText: buildUserMessage(sentence.text, context),
     };
@@ -707,6 +819,7 @@ async function translateStream(job, ctrl) {
         if (r.error) throw Object.assign(new Error(r.error), { noRetry: r.noRetry });
         if (r.delta) {
           kick(); // ping hoặc metadata không kéo dài thời gian chờ
+          clearTimeout(firstTimer);
           if (!job.timings.firstTokenAtMs) job.timings.firstTokenAtMs = Date.now();
           out += r.delta;
         }
@@ -729,44 +842,87 @@ async function translateStream(job, ctrl) {
     throw err;
   } finally {
     clearTimeout(idleTimer);
+    clearTimeout(firstTimer);
     clearTimeout(totalTimer);
     reader?.cancel?.().catch(() => {});
   }
 }
 
+function completeJob(job, translated) {
+  const { sentence, item } = job;
+  item.translatedText = translated;
+  const [src, tgt] = translationDirection(sentence.language);
+  const numbers = checkNumbers(sentence.text, src, translated, tgt);
+  if (!numbers.ok) {
+    item.flags.push("number_mismatch");
+    item.sourceSpans = numbers.sourceSpans;
+    job.timings.missingNumbers = numbers.missing.map((m) => m.raw);
+  }
+  finishJob(job);
+}
+
 async function translateJob(job) {
-  const { sentence, item, targetPort, model } = job;
+  const { sentence, item, targetPort } = job;
   const ctrl = job.controller = new AbortController();
+  let model = job.model;
+  let fallback = null;
   try {
-    const translated = await translateStream(job, ctrl);
+    fallback = await fallbackFor(job);
     ctrl.signal.throwIfAborted();
-    item.translatedText = translated;
-    const [src, tgt] = translationDirection(sentence.language);
-    const numbers = checkNumbers(sentence.text, src, translated, tgt);
-    if (!numbers.ok) {
-      item.flags.push("number_mismatch");
-      item.sourceSpans = numbers.sourceSpans;
-      job.timings.missingNumbers = numbers.missing.map((m) => m.raw);
+    if (fallback && disabledModels.has(model)) {
+      model = job.model = fallback;
+      job.usedFallback = true;
+      fallback = null;
     }
-    finishJob(job);
+    const translated = await translateStream(job, ctrl, !!fallback);
+    ctrl.signal.throwIfAborted();
+    const problem = suspiciousTranslation(sentence.text, translated, item.targetLang, { withContext: !!job.contextUsed?.length });
+    if (problem) throw Object.assign(new Error(`Bản dịch hỏng (${problem})`), { suspicious: translated });
+    completeJob(job, translated);
   } catch (err) {
     if (ctrl.signal.aborted && !err?.timeout) {
-      finishJob(job, "Đã dừng dịch");
+      if (job.onAbort) job.onAbort(job); else finishJob(job, "Đã dừng dịch");
       return;
     }
     const message = String(err?.message || err).slice(0, 160);
-    if (!job.retried && !err?.fatal && !err?.noRetry && !paused && ports.has(targetPort)) {
+    const canRun = !paused && ports.has(targetPort);
+    if (err?.suspicious) job.suspicious = { text: err.suspicious, model };
+    const newlyDisabled = !!err?.fatal && !disabledModels.has(model);
+    if (err?.fatal) disabledModels.add(model);
+    if (fallback && canRun) {
+      if (newlyDisabled && targetPort === owner) status("warning", `${message} — đang dùng model dự phòng ${fallback}`);
+      job.primaryDead = !!(err?.fatal || err?.noRetry);
+      job.model = fallback;
+      job.usedFallback = true;
+      job.controller = null;
+      item.translatedText = "";
+      item.progress = "Đang chuyển sang model dự phòng…";
+      pushItem(item, targetPort);
+      schedule(job, true); // câu này đã chờ rồi → dịch trước
+      return;
+    }
+    // Lần cuối: đang ở model dự phòng thì quay lại model chính (nếu chính chỉ chậm / lỗi tạm thời)
+    const backToPrimary = job.usedFallback && !job.primaryDead && !disabledModels.has(job.primaryModel);
+    if (!job.retried && canRun && (backToPrimary || (!err?.fatal && !err?.noRetry))) {
       job.retried = true;
       job.controller = null;
+      if (backToPrimary) job.model = job.primaryModel;
       item.translatedText = "";
       item.progress = "Đang thử lại…";
       pushItem(item, targetPort);
       job.timer = setTimeout(() => schedule(job), 1000);
       return;
     }
+    if (job.suspicious) {
+      // Dịch lại vẫn hỏng: hiện bản đã có kèm cảnh báo, hơn là không hiện gì
+      item.flags.push("suspicious");
+      item.model = job.suspicious.model;
+      completeJob(job, job.suspicious.text);
+      return;
+    }
     finishJob(job, message);
-    if (targetPort === owner && model === settings.model && !paused) {
-      if (err?.fatal) onFatalTranslate(message);
+    if (targetPort === owner && !paused && (model === settings.model || job.usedFallback)) {
+      if (err?.fatal && disabledModels.has(settings.model)) onFatalTranslate(message);
       else status("error", `Lỗi dịch: ${message}`);
     }
   }
@@ -793,7 +949,7 @@ function setPaused(value, silent = false) {
   paused = value;
   savePaused();
   if (paused) { stopStreams(); stopPending(); flushBenchSave(); }
-  else { fatalReported = false; startStreams(); }
+  else { fatalReported = false; disabledModels.clear(); startStreams(); }
   broadcast({ type: "paused", paused });
   updateActionBadge();
   if (paused && !silent) status("paused", "Đã tạm dừng. Bấm ▶ để tiếp tục.");
@@ -806,6 +962,7 @@ function takeOwnership(port) {
   stopStreams(); // câu dở của tab cũ được chốt và gửi về tab cũ
   owner = port;
   recentDialogue.length = 0;
+  crosstalk.reset();
   currentSessionId = `sess-${Date.now().toString(36)}`;
   if (previous && ports.has(previous)) { try { previous.postMessage({ type: "inactive" }); } catch (_) {} }
   try { port.postMessage({ type: "active", sessionId: currentSessionId }); } catch (_) {}
