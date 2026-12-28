@@ -51,7 +51,7 @@ function pronounRules(sourceLang, targetLang, { speakerIsMe = null, pronounSelf 
       `Render Korean first/second person with Vietnamese kinship pronouns: the speaker refers to themself as "${speakerSelf}" and to the listener as "${listener}" (e.g. 저/제가 → "${speakerSelf}", the listener → "${listener}"). Keep these pronouns consistent.`,
     );
   } else {
-    lines.push("Choose natural Vietnamese personal pronouns that fit the speakers' relationship and keep them consistent with earlier translations in <context>.");
+    lines.push("Choose natural Vietnamese personal pronouns that fit the speakers' relationship, consistent with how the two sides address each other in <context>.");
   }
   return lines;
 }
@@ -77,7 +77,7 @@ export function buildSystemPrompt(
     lines.push(`Meeting background & speaker relationship (use ONLY to disambiguate domain terminology and Vietnamese/Korean pronouns/honorifics, NEVER translate this): ${cleanCtx}`);
   }
   if (hasContext) {
-    lines.push("Recent conversation turns (both speakers, with earlier translations) are given in <context> tags ONLY to resolve omitted subjects, pronouns, Q&A replies and term consistency. Do NOT translate, repeat or answer the context; translate only the <text>.");
+    lines.push("Recent conversation turns (both speakers, original words only, oldest first) are given in <context> tags ONLY to resolve omitted subjects, pronouns, Q&A replies and term consistency. Do NOT translate, repeat or answer the context; translate only the <text>.");
   }
   lines.push(...pronounRules(sourceLang, targetLang, { speakerIsMe, pronounSelf, pronounPartner }));
   if (targetLang === "ko") lines.push(REGISTER_RULES[register] || REGISTER_RULES.haeyo);

@@ -264,7 +264,7 @@ test("v1.6 E2E: Ngữ cảnh đối đáp 2 chiều + Diarization 2 người + L
   const firstFinal = port.got.filter((m) => m.type === "item" && m.item.final).at(-1).item;
   assert.equal(firstFinal.speaker, "Đối tác");
 
-  // Lượt 2 (Tôi trả lời ngắn qua micro bằng tiếng Việt → phải thấy câu hỏi + bản dịch của Đối tác trong <context>!)
+  // Lượt 2 (Tôi trả lời ngắn qua micro bằng tiếng Việt → phải thấy câu hỏi GỐC của Đối tác trong <context>!)
   mockReply = "약 96.5% 나왔어요.";
   micWs.message({
     tokens: [
@@ -276,7 +276,8 @@ test("v1.6 E2E: Ngữ cảnh đối đáp 2 chiều + Diarization 2 người + L
 
   const secondReq = llmRequests.at(-1).body;
   const userContent = secondReq.messages[0].content;
-  assert.match(userContent, /\[Đối tác\] 이번 공진형 컨버터 효율이 몇 퍼센트 나왔나요\? => Hiệu suất bộ biến đổi cộng hưởng/);
+  assert.match(userContent, /\[Đối tác\] 이번 공진형 컨버터 효율이 몇 퍼센트 나왔나요\?\n/);
+  assert.ok(!userContent.includes("=>"), "từ v1.6.3 ngữ cảnh không kèm bản dịch cũ");
   assert.match(secondReq.system, /Thầy – em/);
 
   // Lượt 3: Người thứ 2 phía đối tác lên tiếng → nhãn tự động phân biệt "Đối tác #2"

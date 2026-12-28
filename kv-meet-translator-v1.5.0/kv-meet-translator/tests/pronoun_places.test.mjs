@@ -30,7 +30,7 @@ test("chưa khai báo xưng hô: vẫn có quy tắc 'câu hỏi về người n
   assert.match(sys, /Never turn a question about the listener into a question about the speaker/);
   assert.doesNotMatch(sys, /speaker calls themself/);
   const back = buildSystemPrompt("ko", "vi", { speakerIsMe: false });
-  assert.match(back, /keep them consistent with earlier translations/);
+  assert.match(back, /consistent with how the two sides address each other/);
 });
 
 test("ô xưng hô không chèn được lệnh lạ vào prompt", () => {

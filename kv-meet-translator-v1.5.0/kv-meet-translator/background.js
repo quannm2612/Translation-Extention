@@ -12,7 +12,7 @@ import { checkNumbers } from "./core/number_check.js";
 import { parseGlossaryCsv, findInText, sttTerms } from "./core/glossary.js";
 import { translationDirection, buildSystemPrompt, buildUserMessage } from "./core/prompt.js";
 import { parseSonioxMessage, buildStartRequest, DEFAULT_SONIOX_MODEL, KEEPALIVE_MESSAGE } from "./core/soniox.js";
-import { providerOf, buildRequest, readStreamEvent, classifyHttpError, PROVIDER_NAMES, KEY_FIELDS } from "./core/providers.js";
+import { providerOf, buildRequest, readStreamEvent, classifyHttpError, isThinkingParamError, PROVIDER_NAMES, KEY_FIELDS } from "./core/providers.js";
 import { buildBenchEntry } from "./core/bench_log.js";
 import { placeTerms } from "./core/places.js";
 
@@ -20,6 +20,7 @@ const SONIOX_WS = "wss://stt-rt.soniox.com/transcribe-websocket";
 const SONIOX_TEMP_KEY = "https://api.soniox.com/v1/auth/temporary-api-key";
 const AUDIO_BUFFER_CHUNKS = 100; // 10 giây × 10 khung/giây
 const MAX_BACKOFF_S = 30;
+const STABLE_SESSION_MS = 10000; // phiên Soniox mở được chừng này thì coi là chạy tốt
 const KEEPALIVE_AFTER_MS = 8000; // Soniox đóng phiên sau 20 s không nhận gì
 
 export const DEFAULT_SETTINGS = {
@@ -93,8 +94,12 @@ function toOwner(msg) {
 const status = (code, text) => toOwner({ type: "status", code, text });
 
 // Ngữ cảnh hội thoại 2 chiều (cả Đối tác lẫn Tôi) chụp ngay trước lúc gọi LLM để không bị rỗng khi nói liên tục
-const CONTEXT_SENTENCES = 4;
-const DIALOGUE_HISTORY_MAX = 12;
+// Đo ở app KoVi Talk (27/12/2026): 4 → 12 câu trong 3 phút thì câu có đầu mối ở xa dịch đúng 26/48 → 42/48,
+// câu khác không kém đi. Chỉ gửi câu GỐC: một câu dịch sai không kéo sai các câu sau.
+const CONTEXT_SENTENCES = 12;
+const CONTEXT_WINDOW_MS = 3 * 60 * 1000;
+const CONTEXT_LINE_CHARS = 200; // câu dài: giữ phần cuối
+const DIALOGUE_HISTORY_MAX = 40;
 const recentDialogue = [];
 let currentSessionId = `sess-${Date.now().toString(36)}`;
 
@@ -223,6 +228,8 @@ class Session {
     this.draft = "";
     this.draftSince = 0;
     this.seenSpeakers = new Set();
+    this.confirmed = false; // Soniox đã trả lời bình thường trong kết nối này chưa
+    this.unconfirmed = []; // âm thanh đã gửi mà chưa được xác nhận → kết nối hỏng thì gửi lại
     this._connect();
   }
 
@@ -287,13 +294,16 @@ class Session {
     catch (err) { this._scheduleRetry(String(err)); return; }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    let wsOpenedAt = 0; // riêng của kết nối này (this.openedAt có thể là của kết nối trước)
 
     ws.onopen = () => {
       if (stale() || this.ws !== ws) { try { ws.close(); } catch (_) {} return; }
-      this.openedAt = Date.now();
+      this.openedAt = wsOpenedAt = Date.now();
       this.draft = "";
       this.draftSince = 0;
-      this.attempt = 0;
+      // KHÔNG đặt lại this.attempt ở đây: Soniox bận (429/503) vẫn nhận kết nối rồi đóng ngay, đặt lại lúc này thì
+      // nối lại mỗi giây một lần mãi mãi. Chỉ đặt lại khi phiên đã chạy được (onmessage / onclose).
+      this.confirmed = false;
       // Mỗi phiên Soniox mới đánh số người nói lại từ đầu → không giữ nhãn của phiên trước
       this.seenSpeakers = new Set();
       const hintLangs = this.language === "auto" ? ["ko", "vi"] : [this.language];
@@ -309,6 +319,7 @@ class Session {
       this.lastSentAt = Date.now();
       // Gửi bù âm thanh giữ tạm trong lúc mất kết nối
       const buffered = this.buffer.splice(0);
+      this.unconfirmed = [...buffered];
       for (const chunk of buffered) { try { ws.send(chunk); } catch (_) { break; } }
       status("recording", `${this.label}: đang nghe (${{ ko: "tiếng Hàn", vi: "tiếng Việt", auto: "tự động 2 chiều" }[this.language]})`);
       toOwner({ type: "session", stream: this.stream, openedAt: this.openedAt });
@@ -323,6 +334,11 @@ class Session {
         else { try { ws.close(); } catch (_) {} } // onclose sẽ tự kết nối lại
         return;
       }
+      if (!this.confirmed) {
+        this.confirmed = true;
+        this.unconfirmed = [];
+      }
+      if (parsed.finalTokens.length || parsed.partial) this.attempt = 0; // ra chữ = phiên chạy tốt
       const t = nowS();
       if (parsed.partial !== this.draft || parsed.finalTokens.length || parsed.endpoint) {
         this.draft = parsed.partial;
@@ -337,8 +353,14 @@ class Session {
       if (this.ws !== ws) return; // kết nối cũ đã bị thay — không đụng tới kết nối hiện tại
       this.ws = null;
       if (!this.running || this.fatal) return;
-      const minutes = this.openedAt ? ((Date.now() - this.openedAt) / 60000).toFixed(1) : "0";
-      this._scheduleRetry(`mất kết nối sau ${minutes} phút`);
+      if (wsOpenedAt && !this.confirmed) {
+        // Đóng khi chưa trả lời gì: âm thanh vừa gửi chưa được nghe → giữ lại cho lần nối sau
+        this.buffer = [...this.unconfirmed, ...this.buffer].slice(-AUDIO_BUFFER_CHUNKS);
+        this.unconfirmed = [];
+      }
+      const openMs = wsOpenedAt ? Date.now() - wsOpenedAt : 0;
+      if (openMs >= STABLE_SESSION_MS) this.attempt = 0; // chạy lâu rồi mới rớt (kể cả lúc không ai nói)
+      this._scheduleRetry(openMs < STABLE_SESSION_MS && !this.confirmed ? "Soniox chưa nhận phiên" : `mất kết nối sau ${(openMs / 60000).toFixed(1)} phút`);
     };
     ws.onerror = () => {};
   }
@@ -397,7 +419,15 @@ class Session {
     if (this.fatal || !this.running) return;
     const bytes = base64ToBytes(b64);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(bytes); this.lastSentAt = Date.now(); return; } catch (_) {}
+      try {
+        this.ws.send(bytes);
+        this.lastSentAt = Date.now();
+        if (!this.confirmed) {
+          this.unconfirmed.push(bytes);
+          if (this.unconfirmed.length > AUDIO_BUFFER_CHUNKS) this.unconfirmed.shift();
+        }
+        return;
+      } catch (_) {}
     }
     this.buffer.push(bytes);
     if (this.buffer.length > AUDIO_BUFFER_CHUNKS) this.buffer.shift();
@@ -457,13 +487,12 @@ function buildLiveContext(forItem, refMs = forItem.speechEndMs) {
       p.id !== forItem.id &&
       p.order < forItem.order &&
       !p.flags?.includes("unknown_lang") &&
-      (!p.speechEndMs || !refMs || Math.abs(refMs - p.speechEndMs) < 5 * 60 * 1000),
+      (!p.speechEndMs || !refMs || Math.abs(refMs - p.speechEndMs) < CONTEXT_WINDOW_MS),
     )
     .slice(-CONTEXT_SENTENCES)
     .map((p) => ({
       speaker: p.speaker,
-      src: p.sourceText,
-      tgt: p.final && !p.error ? p.translatedText : "",
+      src: p.sourceText.length > CONTEXT_LINE_CHARS ? `…${p.sourceText.slice(-CONTEXT_LINE_CHARS)}` : p.sourceText,
     }));
 }
 
@@ -578,11 +607,14 @@ function retryItem(port, original) {
     finishJob({ item, targetPort: port }, "Bấm ▶ ở tab này rồi dịch lại");
     return;
   }
-  // Cập nhật bản ghi trong lịch sử hội thoại để các câu sau thừa hưởng bản dịch đã sửa
+  // Giữ bản ghi trong lịch sử hội thoại trùng với câu đang dịch lại
   const idx = recentDialogue.findIndex((p) => p.id === item.id);
   if (idx >= 0) recentDialogue[idx] = item;
   schedule({ sentence, item, targetPort: port, model: settings.model, manualRetry: true, timings: { enqueueAtMs: Date.now() } });
 }
+
+// Model Claude không nhận tham số tắt suy nghĩ (lỗi 400) → các câu sau không gửi nữa
+const thinkingRejected = new Set();
 
 async function translateStream(job, ctrl) {
   const { sentence, item, targetPort, model } = job;
@@ -617,8 +649,9 @@ async function translateStream(job, ctrl) {
     const glossary = findInText(glossaryEntries, sentence.text, src);
     job.contextUsed = context;
     job.glossaryMatched = glossary;
-    const req = buildRequest(provider, {
+    const reqOptions = {
       model, apiKey,
+      thinkingParams: !thinkingRejected.has(model),
       system: buildSystemPrompt(src, tgt, {
         register: settings.register,
         glossary,
@@ -630,12 +663,27 @@ async function translateStream(job, ctrl) {
         pronounPartner: settings.pronounPartner || "",
       }),
       userText: buildUserMessage(sentence.text, context),
-    });
-    ctrl.signal.throwIfAborted();
-    const res = await Promise.race([fetch(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body), signal: ctrl.signal }), timeout]);
+    };
+    const call = () => {
+      ctrl.signal.throwIfAborted();
+      const req = buildRequest(provider, reqOptions);
+      return Promise.race([fetch(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body), signal: ctrl.signal }), timeout]);
+    };
+    let res = await call();
     kick();
+    let errorText = null;
     if (!res.ok) {
-      const text = await Promise.race([res.text(), timeout]);
+      errorText = await Promise.race([res.text(), timeout]);
+      if (reqOptions.thinkingParams && isThinkingParamError(provider, res.status, errorText)) {
+        thinkingRejected.add(model);
+        reqOptions.thinkingParams = false;
+        res = await call();
+        kick();
+        errorText = res.ok ? null : await Promise.race([res.text(), timeout]);
+      }
+    }
+    if (!res.ok) {
+      const text = errorText;
       const cls = classifyHttpError(provider, res.status, text);
       throw Object.assign(new Error(cls.message), { fatal: cls.fatal });
     }

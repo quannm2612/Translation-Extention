@@ -28,7 +28,28 @@ export function providerOf(model) {
 export const PROVIDER_NAMES = { anthropic: "Claude (Anthropic)", openai: "GPT (OpenAI)", gemini: "Gemini (Google)" };
 export const KEY_FIELDS = { anthropic: "anthropicKey", openai: "openaiKey", gemini: "geminiKey" };
 
-export function buildRequest(provider, { model, system, userText, apiKey, maxTokens = 512 }) {
+/**
+ * Giảm "suy nghĩ" của Claude: không gửi gì thì Claude 5.x tự suy nghĩ trước khi trả lời (chữ đầu hiện chậm, và phần
+ * suy nghĩ tính vào max_tokens nên bản dịch có thể bị cắt). Mỗi đời nhận một giá trị khác nhau, gửi sai là lỗi 400
+ * (platform.claude.com → Thinking configuration, 12/2026):
+ *  - Haiku 5.5, Sonnet 5, Opus 5: tắt hẳn được. Sonnet 5.5: "between_tools".
+ *  - Opus 5.5+, Sonnet 5.6+, Fable/Mythos 5.x: không tắt được → mức thấp nhất.
+ *  - Đời cũ (tự tắt sẵn) hoặc model lạ → không gửi gì.
+ */
+export function claudeThinkingParams(model = "") {
+  const m = String(model).toLowerCase();
+  if (/haiku-5-5/.test(m) || /(?:sonnet|opus)-5(?!-\d(?!\d))/.test(m)) return { thinking: { type: "disabled" } };
+  if (/sonnet-5-5/.test(m)) return { thinking: { type: "between_tools" } };
+  if (/(?:sonnet|opus)-5-[5-9]/.test(m) || /(?:fable|mythos)-5/.test(m)) return { output_config: { effort: "low" } };
+  return {};
+}
+
+/** Claude từ chối (HTTP 400) vì chính tham số suy nghĩ → gọi lại không kèm tham số đó thay vì báo lỗi. */
+export function isThinkingParamError(provider, status, body = "") {
+  return provider === "anthropic" && status === 400 && /thinking|effort|output_config/i.test(body);
+}
+
+export function buildRequest(provider, { model, system, userText, apiKey, maxTokens = 512, thinkingParams = true }) {
   if (provider === "gemini") {
     const genCfg = { maxOutputTokens: Math.max(2048, maxTokens) };
     if (/^gemini-([3-9]|\d{2})/i.test(model || "")) {
@@ -59,6 +80,9 @@ export function buildRequest(provider, { model, system, userText, apiKey, maxTok
       },
     };
   }
+  const thinking = thinkingParams ? claudeThinkingParams(model) : {};
+  // Chỉ 512 token khi chắc chắn model không suy nghĩ; còn lại chừa chỗ cho phần suy nghĩ
+  const noThinking = ["disabled", "between_tools"].includes(thinking.thinking?.type);
   return {
     url: "https://api.anthropic.com/v1/messages",
     headers: {
@@ -69,8 +93,9 @@ export function buildRequest(provider, { model, system, userText, apiKey, maxTok
     },
     body: {
       model,
-      max_tokens: maxTokens,
+      max_tokens: noThinking ? maxTokens : Math.max(2048, maxTokens),
       stream: true,
+      ...thinking,
       system,
       messages: [{ role: "user", content: userText }],
     },

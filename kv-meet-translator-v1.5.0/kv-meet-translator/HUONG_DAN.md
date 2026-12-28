@@ -1,4 +1,14 @@
-# KV Meet Translator — Dịch họp Hàn–Việt cho Google Meet (v1.6.2)
+# KV Meet Translator — Dịch họp Hàn–Việt cho Google Meet (v1.6.3)
+
+**Có gì mới ở v1.6.3**
+- **Claude dịch không "suy nghĩ" trước:** Haiku 5.5 mặc định có thể suy nghĩ rồi mới trả lời, làm chữ đầu hiện chậm.
+  Nay tắt hẳn ở Haiku 5.5, Sonnet 5, Sonnet 5.5; Opus 5.5 và các đời mới hơn không tắt được nên đặt mức thấp nhất.
+- **Ngữ cảnh dài hơn:** gửi kèm tối đa 12 câu trong 3 phút gần nhất (trước là 4), chỉ câu gốc, không kèm bản dịch cũ,
+  để một câu dịch sai không kéo sai các câu sau. Nên điền ô **Tôi xưng là** / **Tôi gọi đối tác là** để xưng hô nhất quán.
+- **Soniox bận thì nối lại giãn dần** (1, 2, 4… tối đa 30 giây) thay vì mỗi giây một lần; âm thanh chưa được nghe
+  (tối đa 10 giây gần nhất) được gửi lại.
+- **Sửa dấu hết câu bị hỏng của Soniox:** câu được chốt ngay, không dính ký tự lạ.
+- **Bớt báo nhầm "sai số":** "2개" → "hai cái", "2 máy" → "두 기기", "1 triệu 322.400" → "132만 2,400" không còn bị tô đỏ.
 
 **Có gì mới ở v1.6.2**
 - **Thu âm micro rõ hơn khi đang họp:** trước đây extension dùng bản sao micro của Meet. Khi đã vào họp,
@@ -29,7 +39,7 @@
 **Có gì mới ở v1.6.0 (Tối ưu độ chính xác, tốc độ & hệ thống log Benchmark)**
 - **Đưa từ vựng & bối cảnh thẳng vào Soniox STT (`stt-rt-v6` `context`):** danh sách Từ khóa CSV (tối đa 150 từ, hỗ trợ cả ô bọc trong `"..."`) và ô **Bối cảnh cuộc họp & Quan hệ xưng hô** nay được gửi đồng thời vào Soniox STT (`context.terms` + `context.text`) và model dịch → giảm mạnh lỗi nghe nhầm tên riêng, thuật ngữ kỹ thuật, Konglish và loạn đại từ xưng hô (ví dụ *Thầy – em* trong họp nghiên cứu).
 - **Tùy chọn họp kỹ thuật chêm tiếng Anh & tách nhiều người nói:** trong Cài đặt có thêm mục tắt ép cứng 1 ngôn ngữ (*Họp kỹ thuật có chêm tiếng Anh*) để Soniox không phiên âm cưỡng bức từ tiếng Anh sang Hangul sai nghĩa, và tùy chọn **Speaker Diarization** tách câu khi ≥ 2 người phía đối tác nói nối tiếp nhau (`Đối tác #1`, `Đối tác #2`; từ v1.6.1 mặc định tắt).
-- **Ngữ cảnh hội thoại 2 chiều Just-In-Time (4 lượt gần nhất):** gộp cả câu của Đối tác và Tôi theo đúng trình tự thời gian, chụp ngay thời điểm gửi yêu cầu dịch để câu trả lời ngắn luôn thấy bản dịch vừa chốt của câu hỏi trước đó mà không làm chậm tốc độ.
+- **Ngữ cảnh hội thoại 2 chiều Just-In-Time (từ v1.6.3: 12 câu gốc trong 3 phút gần nhất):** gộp cả câu của Đối tác và Tôi theo đúng trình tự thời gian, chụp ngay thời điểm gửi yêu cầu dịch để câu trả lời ngắn luôn thấy câu hỏi trước đó mà không làm chậm tốc độ.
 - **Cắt câu tiếng Hàn SOV & kiểm tra số chính xác hơn:** không cắt nhầm danh từ kết thúc bằng `지`/`네` (`에너지`, `패키지`, `메시지`) khi người nói ngập ngừng; giữ liền mệnh đề điều kiện/nguyên nhân (`-보시면`, `-있으면`, `-때문에`, `-더라도`, `-도록`); hiểu các cách viết tự nhiên không kèm chữ số `1` như `천만 원`, `만원`, `một triệu`, `nửa triệu`.
 - **Ghi log đối chiếu & Benchmark (`.jsonl` + `.md`) + Dịch lại A/B bất kỳ câu nào:**
   - Mỗi câu hoàn tất có nút nhỏ **`↻`** cạnh nhãn người nói: bạn có thể đổi model trong Cài đặt rồi bấm `↻` trên bất kỳ câu nào để dịch lại và lưu **cả hai bản dịch** vào log.
@@ -43,7 +53,7 @@
 2. Tải lại tab Meet sau khi cập nhật. Mở **☰ → Cài đặt**. Kiểm tra key Soniox, nhập [Gemini API key](https://aistudio.google.com/apikey), chọn **Gemini 3.8 Flash** ở mục Model dịch và bấm **Lưu**. Nếu đang tạm dừng, bấm ▶.
 3. Thử nói một câu ngắn, ví dụ “Hôm nay chúng ta họp lúc ba giờ”. Có thể đổi lại Claude hoặc GPT trong Cài đặt.
 
-Dữ liệu gửi đi: Soniox nhận âm thanh, toàn bộ danh sách từ khóa và ô *Bối cảnh cuộc họp*. Chỉ hãng dịch được chọn nhận câu cần dịch, các từ khóa có trong câu, ô *Bối cảnh cuộc họp* và tối đa 4 lượt thoại gần nhất của **cả hai bên** (kèm bản dịch nếu đã có) làm ngữ cảnh. Không tự đổi hãng khi lỗi. Câu đã xếp hàng tiếp tục dùng model đã chọn khi chốt câu.
+Dữ liệu gửi đi: Soniox nhận âm thanh, toàn bộ danh sách từ khóa và ô *Bối cảnh cuộc họp*. Chỉ hãng dịch được chọn nhận câu cần dịch, các từ khóa có trong câu, ô *Bối cảnh cuộc họp* và tối đa 12 câu gốc trong 3 phút gần nhất của **cả hai bên** làm ngữ cảnh. Không tự đổi hãng khi lỗi. Câu đã xếp hàng tiếp tục dùng model đã chọn khi chốt câu.
 
 **Khi nghe được nhưng chưa thấy bản dịch**
 

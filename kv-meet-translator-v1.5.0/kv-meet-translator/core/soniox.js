@@ -21,17 +21,22 @@ export function parseSonioxMessage(data) {
     return out;
   }
   for (const t of data.tokens || []) {
-    if (!t.text) continue;
-    if (t.text === "<end>" || t.text === "<fin>") {
+    // Soniox đôi khi trả token hỏng dạng "\uFFFD<end>" (mảnh ký tự lỗi dính vào dấu hết câu): so đúng "<end>" thì
+    // trượt, câu không được chốt và dính ký tự lạ → bỏ ký tự lỗi rồi tách dấu hết câu ở cuối token.
+    let text = String(t.text || "").replaceAll("\uFFFD", "");
+    const marker = /<(?:end|fin)>\s*$/.exec(text);
+    if (marker) {
       if (t.is_final) out.endpoint = true;
-      continue;
+      text = text.slice(0, marker.index);
+      if (!text.trim()) continue;
     }
+    if (!text) continue;
     if (t.is_final) {
-      const tok = { text: t.text, isFinal: true, language: t.language || null };
+      const tok = { text, isFinal: true, language: t.language || null };
       if (t.speaker != null && t.speaker !== "") tok.speaker = String(t.speaker);
       out.finalTokens.push(tok);
     }
-    else out.partial += t.text;
+    else out.partial += text;
   }
   return out;
 }

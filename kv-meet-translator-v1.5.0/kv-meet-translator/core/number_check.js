@@ -116,7 +116,8 @@ function mergeCompounds(list, text) {
   for (const cur of list) {
     const prev = out[out.length - 1];
     const canMerge = prev && !cur.optional && !prev.optional && !prev.isPct && !cur.isPct &&
-      prev.factor > 1 && cur.factor > 1 &&
+      // "1 triệu 322.400", "132만 2,400": phần sau không có đơn vị nhưng nhỏ hơn đơn vị trước → vẫn là một số
+      prev.factor > 1 && (cur.factor > 1 || (/\d{3}/.test(cur.raw) && Math.max(...cur.values) < prev.factor)) &&
       /^\s*$/.test(text.slice(prev.end, cur.start)) &&
       Math.min(...prev.values) >= Math.max(...cur.values);
     if (!canMerge) { out.push(cur); continue; }
@@ -131,6 +132,51 @@ function mergeCompounds(list, text) {
   return out;
 }
 
+// ---------------------------------------------------------------- Số nhỏ viết bằng chữ trong bản dịch
+// "2개" → "hai cái", "2 máy" → "두 기기", "5시" → "năm giờ": dịch đúng, không phải lệch số. Chỉ số 1–99 và chỉ khi
+// bản dịch có ĐÚNG từ chỉ số đó; số lớn vẫn phải là chữ số.
+const VI_ONES = ["", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
+const KO_SINO = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+const KO_NATIVE = ["", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"];
+const KO_NATIVE_SHORT = ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉"];
+const KO_NATIVE_TENS = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"];
+
+function numberWords(n, lang) {
+  if (!Number.isInteger(n) || n < 1 || n > 99) return [];
+  const t = Math.floor(n / 10), o = n % 10;
+  if (lang === "ko") {
+    return [...new Set([
+      `${t === 0 ? "" : t === 1 ? "십" : `${KO_SINO[t]}십`}${KO_SINO[o]}`,
+      KO_NATIVE_TENS[t] + KO_NATIVE[o],
+      KO_NATIVE_TENS[t] + KO_NATIVE_SHORT[o],
+      ...(n === 20 ? ["스무"] : []),
+    ])];
+  }
+  if (t === 0) return [VI_ONES[o], ...(o === 4 ? ["tư"] : [])];
+  const head = t === 1 ? "mười" : `${VI_ONES[t]} mươi`;
+  if (o === 0) return [head];
+  return [
+    `${head} ${VI_ONES[o]}`,
+    ...(o === 1 && t > 1 ? [`${head} mốt`] : []),
+    ...(o === 4 && t > 1 ? [`${head} tư`] : []),
+    ...(o === 5 ? [`${head} lăm`, `${head} nhăm`] : []),
+  ];
+}
+
+// Âm tiết Hàn một chữ ("이", "일", "네"…) có trong rất nhiều từ khác → chỉ nhận khi đứng đầu từ và ngay sau là từ đếm
+const KO_COUNTER = "개|명|시|분|번|잔|병|장|권|살|달|일|월|층|호|원|동|인분|그릇|마리|대|주|년|가지|곳|사람|시간|번째|째";
+
+function hasNumberWord(text, n, lang) {
+  return numberWords(n, lang).some((w) => {
+    let after = NOT_LETTER;
+    if (lang === "ko") {
+      after = w.length > 1 ? "" : `(?=\\s?(?:${KO_COUNTER}))`;
+      if (w === "두" || w === "세") after = `(?=\\s?(?:${KO_COUNTER})|\\s[가-힣])`; // "두 기기": gần như luôn là số
+    }
+    return new RegExp(`(?<![\\p{L}\\p{N}])${w}${after}`, "iu").test(text);
+  });
+}
+
 const close = (a, b) => Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-9 + 1e-9;
 const hit = (s, pool) => pool.some((t) => t.isPct === s.isPct && s.values.some((sv) => t.values.some((tv) => close(sv, tv))));
 
@@ -139,6 +185,7 @@ export function checkNumbers(sourceText, sourceLang, targetText, targetLang) {
   const tgtEntries = extractNumbers(targetText, targetLang);
   // Bản dịch: cả số ghép lẫn từng phần của nó đều dùng để so
   const tgt = tgtEntries.flatMap((t) => (t.parts ? [t, ...t.parts] : [t]));
-  const missing = src.filter((s) => !s.optional && !hit(s, tgt) && !(s.parts && s.parts.every((p) => hit(p, tgt))));
+  const found = (s) => hit(s, tgt) || (!s.isPct && s.values.some((v) => hasNumberWord(targetText, v, targetLang)));
+  const missing = src.filter((s) => !s.optional && !found(s) && !(s.parts && s.parts.every(found)));
   return { ok: missing.length === 0, missing, sourceSpans: missing.map((x) => [x.start, x.end]) };
 }
