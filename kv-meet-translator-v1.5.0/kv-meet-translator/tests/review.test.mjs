@@ -199,7 +199,8 @@ test("v1.4: câu sau được dịch kèm câu trước của cùng người nó
   const [first, second] = apiCalls.slice(before).map((c) => c.body);
   assert.ok(!first.messages[0].content.includes("<context>"), "câu đầu không có ngữ cảnh");
   const msg = second.messages[0].content;
-  assert.ok(msg.includes("<context>") && msg.includes("김 대표님이 내일 오세요.") && msg.includes("Xin chào."), msg);
+  assert.ok(msg.includes("<context>") && msg.includes("김 대표님이 내일 오세요."), msg);
+  assert.ok(!msg.includes("Xin chào."), "từ v1.6.3 chỉ gửi câu gốc, không gửi bản dịch cũ");
   assert.ok(msg.trim().endsWith("<text>\n회의실 예약했어요.\n</text>"));
   assert.match(second.system, /Do NOT translate, repeat or answer the context/);
   port.disc();

@@ -26,9 +26,15 @@
 
   const state = {
     remote: new Map(), // trackId -> { track, source, sink }
-    micOriginal: null,
-    micClone: null,
+    micOriginal: null, // track micro Meet đang dùng (để biết Meet bật/tắt micro, thiết bị nào)
+    micTrack: null, // track extension thu để dịch: micro riêng (mặc định) hoặc bản sao micro của Meet
     micSource: null,
+    // "own": tự mở micro riêng, ít xử lý hơn (Meet khử vọng + lọc ồn mạnh khi đang họp làm Soniox nghe kém);
+    // "meet": dùng bản sao micro của Meet như các bản trước. Mở micro riêng lỗi → tự quay về "meet".
+    micMode: "own",
+    micEchoCancel: true, // khử tiếng vọng: cần khi nghe bằng loa; đeo tai nghe thì tắt cho giọng sạch nhất
+    micGen: 0,
+    origGum: null,
     ctx: null,
     engine: "",
     pipes: {},
@@ -75,6 +81,7 @@
   try {
     wrapMethod(window.MediaDevices.prototype, "getUserMedia", (orig) => ({
       getUserMedia(...args) {
+        if (!state.origGum) state.origGum = (c) => orig.call(navigator.mediaDevices, c);
         const p = orig.apply(this, args);
         if (!isScreenCapture(args[0]) && p && typeof p.then === "function") {
           p.then((stream) => {
@@ -120,16 +127,68 @@
     if (state.ctx && state.on.mic) connectMic();
   }
 
-  function connectMic() {
-    if (!state.ctx || !state.micOriginal || state.micOriginal.readyState !== "live") return;
+  const settingsOf = (t) => {
     try {
-      try { state.micSource?.disconnect(); } catch (_) {}
-      try { state.micClone?.stop(); } catch (_) {}
-      state.micClone = state.micOriginal.clone();
-      state.micClone.enabled = true;
-      state.micSource = state.ctx.createMediaStreamSource(new MediaStream([state.micClone]));
-      state.micSource.connect(state.pipes.mic.mixer);
-    } catch (err) { post("error", { where: "connectMic", message: String(err) }); }
+      const s = t.getSettings ? t.getSettings() : {};
+      return { echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl, sampleRate: s.sampleRate, channelCount: s.channelCount };
+    } catch (_) { return {}; }
+  };
+
+  function stopMicTrack() {
+    state.micGen++;
+    state.micConnecting = false;
+    try { state.micSource?.disconnect(); } catch (_) {}
+    state.micSource = null;
+    try { state.micTrack?.stop(); } catch (_) {}
+    state.micTrack = null;
+  }
+
+  function useMicTrack(track, mode, note = "") {
+    state.micTrack = track;
+    track.enabled = true;
+    state.micSource = state.ctx.createMediaStreamSource(new MediaStream([track]));
+    state.micSource.connect(state.pipes.mic.mixer);
+    // Chẩn đoán: xử lý âm thanh của micro phụ đề và của micro Meet (để so khi thu âm kém)
+    post("mic_capture", { mode, note, settings: settingsOf(track), meet: settingsOf(state.micOriginal) });
+  }
+
+  async function connectMic() {
+    if (!state.ctx || !state.micOriginal || state.micOriginal.readyState !== "live") return;
+    stopMicTrack();
+    const gen = state.micGen;
+    const original = state.micOriginal;
+    if (state.micMode === "own" && state.origGum) {
+      state.micConnecting = true;
+      try {
+        const deviceId = original.getSettings?.().deviceId;
+        const stream = await state.origGum({
+          audio: {
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+            echoCancellation: state.micEchoCancel,
+            noiseSuppression: false, // lọc ồn của trình duyệt làm méo/mất âm cuối → nhận dạng kém
+            autoGainControl: true,
+            channelCount: 1,
+          },
+          video: false,
+        });
+        const track = stream.getAudioTracks()[0];
+        // Trong lúc chờ: đã tắt micro dịch, đổi chế độ hoặc Meet đổi thiết bị → bỏ track này
+        if (gen !== state.micGen || original !== state.micOriginal || !state.on.mic || !track) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        useMicTrack(track, "own");
+        return;
+      } catch (err) {
+        if (gen !== state.micGen) return;
+        // Không mở được micro riêng (thiết bị bận, trình duyệt chặn...) → dùng bản sao micro của Meet
+        try { useMicTrack(original.clone(), "meet", `fallback: ${err?.name || err}`); } catch (e) { post("error", { where: "connectMic", message: String(e) }); }
+        return;
+      } finally {
+        if (gen === state.micGen) state.micConnecting = false;
+      }
+    }
+    try { useMicTrack(original.clone(), "meet"); } catch (err) { post("error", { where: "connectMic", message: String(err) }); }
   }
 
   setInterval(() => {
@@ -144,7 +203,9 @@
       state.lastMicState = s;
       post("mic_state", { enabled: t.enabled, muted: t.muted, readyState: t.readyState });
     }
-    if (state.ctx && state.on.mic && t.readyState === "live" && (!state.micClone || state.micClone.readyState !== "live")) connectMic();
+    // Meet dừng micro (rời họp, đổi thiết bị) → dừng luôn micro riêng của extension, không giữ micro mở
+    if (t.readyState !== "live" && state.micTrack) stopMicTrack();
+    if (state.ctx && state.on.mic && t.readyState === "live" && !state.micConnecting && (!state.micTrack || state.micTrack.readyState !== "live")) connectMic();
   }, 500);
 
   // ---------------- Hạ tần số lấy mẫu (FIR chống răng cưa + nội suy) ----------------
@@ -303,8 +364,16 @@
     else if (m.type === "set_on") {
       state.on[m.stream] = !!m.on;
       if (m.stream === "mic") {
-        if (m.on) connectMic();
-        else { try { state.micClone?.stop(); } catch (_) {} state.micClone = null; }
+        if (m.on) { if (!state.micTrack || state.micTrack.readyState !== "live") connectMic(); }
+        else stopMicTrack();
+      }
+    } else if (m.type === "set_mic_mode") {
+      const mode = m.mode === "meet" ? "meet" : "own";
+      const ec = m.echoCancellation !== false;
+      if (mode !== state.micMode || ec !== state.micEchoCancel) {
+        state.micMode = mode;
+        state.micEchoCancel = ec;
+        if (state.on.mic && state.ctx) connectMic(); // áp dụng ngay
       }
     } else if (m.type === "set_mic_follow") {
       state.followMute = m.follow !== false;

@@ -15,6 +15,8 @@
     incomplete: ["Chưa trọn câu", "#FBBF24"],
     unknown_lang: ["Ngôn ngữ không hỗ trợ", "#9CA3AF"],
     translation_error: ["Chưa dịch", "#F87171"],
+    suspicious: ["⚠ Bản dịch có thể sai", "#FBBF24"],
+    crosstalk: ["Tiếng loa lọt vào micro", "#9CA3AF"],
   };
   const LANGS = [["auto", "Tự động 2 chiều"], ["ko", "Tiếng Hàn"], ["vi", "Tiếng Việt"]];
 
@@ -23,6 +25,8 @@
   const items = new Map(); // id -> item: những câu đang HIỆN trên màn hình (tối đa 200)
   // Toàn bộ hội thoại để tải biên bản .md — không bị cắt theo khung hiển thị.
   const history = new Map();
+  const benchLogs = []; // log chi tiết từng lần dịch (JSONL) để đối chiếu & benchmark
+  let currentSessionId = "";
   const HISTORY_MAX = 20000;
   const partials = { remote: "", mic: "" };
   const sessionOpened = {};
@@ -43,6 +47,19 @@
   }
   const targetOrigin = () => (window.location?.origin && window.location.origin !== "null" ? window.location.origin : "*");
   const send = (m) => { try { port?.postMessage(m); } catch (_) {} };
+  // Nguồn micro cho phụ đề: micro riêng ít xử lý (mặc định) hoặc bản sao micro của Meet
+  let micInfo = null;
+  const syncMicMode = () => toPage("set_mic_mode", {
+    mode: settings?.micCapture === "meet" ? "meet" : "own",
+    echoCancellation: settings?.micEchoCancel !== false,
+  });
+  const onOff = (v) => (v === true ? "bật" : v === false ? "tắt" : "?");
+  function describeMic(info) {
+    if (!info) return "chưa có";
+    const s = info.settings || {};
+    const src = info.mode === "own" ? "micro riêng" : info.note ? "bản sao micro Meet (không mở được micro riêng)" : "bản sao micro Meet";
+    return `${src} · khử vọng ${onOff(s.echoCancellation)} · lọc ồn ${onOff(s.noiseSuppression)} · tự chỉnh âm lượng ${onOff(s.autoGainControl)}`;
+  }
   let audioWaiting = false; // AudioContext đang chờ người dùng chạm vào trang
   let audioInfo = "";
   let audioClaimed = false;
@@ -73,6 +90,7 @@
         ui.applySettings();
         ui.setPaused(paused || inactive);
         toPage("set_mic_follow", { follow: settings?.followMeetMute !== false });
+        syncMicMode();
         syncStreamFlags();
         if (started && !paused && !inactive) send({ type: "start" }); // không giành tab khác
         if (!msg.hasKeys.soniox) ui.status("warning", "Chưa có Soniox API key — bấm ☰ → ⚙ Cài đặt");
@@ -82,6 +100,7 @@
         const changed = JSON.stringify(settings) !== JSON.stringify(msg.settings);
         settings = msg.settings;
         toPage("set_mic_follow", { follow: settings?.followMeetMute !== false });
+        syncMicMode();
         if (changed) {
           syncStreamFlags();
           ui.applySettings();
@@ -118,8 +137,18 @@
         break;
       case "active":
         inactive = false;
+        if (msg.sessionId) currentSessionId = msg.sessionId;
         ui.setPaused(paused);
         syncStreamFlags();
+        break;
+      case "bench":
+        if (msg.entry) {
+          benchLogs.push(msg.entry);
+          if (benchLogs.length > HISTORY_MAX) benchLogs.shift();
+        }
+        break;
+      case "command_copy_korean":
+        ui.copyLatestKorean();
         break;
       case "paused":
         paused = msg.paused;
@@ -153,6 +182,10 @@
         if (!m.enabled || m.readyState !== "live") ui.status("info", "Micro đang tắt trong Meet — không dịch giọng bạn");
         else ui.status("recording", "Micro bật lại — đang dịch giọng bạn");
       }
+    }
+    else if (m.type === "mic_capture") {
+      micInfo = { mode: m.mode, note: m.note || "", settings: m.settings || {}, meet: m.meet || {}, at: new Date().toISOString() };
+      ui.info(`Micro phụ đề: ${describeMic(micInfo)}`);
     }
     else if (m.type === "error") ui.status("error", `${m.where}: ${m.message}`.slice(0, 140));
     else if (m.type === "audio_state") {
@@ -199,6 +232,9 @@
   .ital{color:#B6C1D2;font-style:italic}
   .retry{margin-top:5px;color:#DBEAFE;background:#1E40AF;font-size:14px}
   .retry:disabled{opacity:.65}
+  .retranslate{min-width:auto;min-height:auto;padding:1px 6px;margin-left:6px;font-size:11px;border-radius:5px;background:rgba(55,65,81,.55);color:#9CA3AF}
+  .retranslate:hover{color:#F9FAFB;background:#2563EB}
+  .retranslate:disabled{opacity:.45}
   .hl{color:#F87171;font-weight:700;text-decoration:underline}
   .foot{border-top:1px solid rgba(75,85,99,.6);padding:6px 38px 6px 38px;display:flex;gap:8px;align-items:flex-end}
   .partials{flex:1;font-size:13px;color:#9CA3AF;font-style:italic;min-height:18px;max-height:64px;overflow:hidden}
@@ -429,8 +465,9 @@
       add("Đặt lại vị trí và kích thước", resetGeom);
       menuEl.append(el("div", "sep"));
       add("Xóa phụ đề trên màn hình", () => { items.clear(); api.render(); });
-      add("Tải biên bản (.md)", downloadTranscript);
-      add("⚙ Cài đặt (key, model, từ khóa...)", () => send({ type: "open_options" }));
+      add("Tải biên bản đối chiếu (.md)", downloadTranscript);
+      add(`📊 Tải log benchmark (.jsonl${benchLogs.length ? ` · ${benchLogs.length}` : ""})`, downloadBenchmarkJsonl);
+      add("⚙ Cài đặt (key, model, từ khóa, bối cảnh...)", () => send({ type: "open_options" }));
       const r = panel.getBoundingClientRect();
       menuEl.style.maxHeight = `${innerHeight - 16}px`;
       menuEl.style.overflowY = "auto";
@@ -441,14 +478,57 @@
       document.addEventListener("pointerdown", onDocPointerDown, true);
     });
 
+    function pct(sorted, p) {
+      if (!sorted.length) return null;
+      return Math.round(sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))]);
+    }
+
+    function quickStats(allEntries) {
+      const entries = allEntries.filter((e) => e.type !== "crosstalk"); // câu bị bỏ không phải lượt dịch
+      const ok = entries.filter((e) => !e.error && !(e.flags || []).includes("translation_error"));
+      const ttfts = ok.map((e) => e.metrics?.ttftMs).filter((v) => typeof v === "number" && v >= 0).sort((a, b) => a - b);
+      const e2es = ok.map((e) => e.metrics?.totalE2eMs).filter((v) => typeof v === "number" && v >= 0).sort((a, b) => a - b);
+      const models = [...new Set(entries.map((e) => e.model).filter(Boolean))];
+      const numMismatch = entries.filter((e) => (e.flags || []).includes("number_mismatch")).length;
+      const incomplete = entries.filter((e) => (e.flags || []).includes("incomplete")).length;
+      return {
+        total: entries.length,
+        succeeded: ok.length,
+        failed: entries.length - ok.length,
+        models,
+        numMismatch,
+        incomplete,
+        ttftP50: pct(ttfts, 50),
+        ttftP95: pct(ttfts, 95),
+        e2eP50: pct(e2es, 50),
+        e2eP95: pct(e2es, 95),
+      };
+    }
+
     function downloadTranscript() {
       // Lấy từ toàn bộ lịch sử (không phải 200 câu đang hiện) — "Xóa phụ đề" cũng không làm mất biên bản
       const ordered = [...history.values()].sort((a, b) => a.order - b.order);
-      const lines = [`# Hội thoại ${new Date().toLocaleString("vi-VN")}`, ""];
+      const lines = [`# Hội thoại & Đối chiếu dịch thuật (${new Date().toLocaleString("vi-VN")})`, ""];
+      if (benchLogs.length) {
+        const stSummary = quickStats(benchLogs);
+        lines.push(
+          `- **Tổng lượt dịch:** ${stSummary.total} (thành công ${stSummary.succeeded}, lỗi ${stSummary.failed})`,
+          `- **Model đã dùng:** ${stSummary.models.join(", ") || settings?.model || "?"} · **Soniox:** ${settings?.sonioxModel || "stt-rt-v6"}`,
+          `- **Micro phụ đề:** ${describeMic(micInfo)}${micInfo?.meet ? ` · (micro Meet: khử vọng ${onOff(micInfo.meet.echoCancellation)}, lọc ồn ${onOff(micInfo.meet.noiseSuppression)})` : ""}`,
+          `- **Độ trễ TTFT (p50 / p95):** ${stSummary.ttftP50 ?? "–"} ms / ${stSummary.ttftP95 ?? "–"} ms · **Tổng E2E (p50 / p95):** ${stSummary.e2eP50 ?? "–"} ms / ${stSummary.e2eP95 ?? "–"} ms`,
+          `- **Cảnh báo:** lệch số ${stSummary.numMismatch} · câu chưa trọn ${stSummary.incomplete}`,
+          "",
+          "---",
+          "",
+        );
+      }
       for (const i of ordered) {
-        lines.push(`**${i.speaker}** (${i.sourceLang}${i.targetLang ? "→" + i.targetLang : ""}): ${i.sourceText}`);
+        const tag = i.model ? ` [${i.model}${i.totalMs ? ` · ${(i.totalMs / 1000).toFixed(1)}s` : ""}]` : "";
+        lines.push(`**${i.speaker}** (${i.sourceLang}${i.targetLang ? "→" + i.targetLang : ""})${tag}: ${i.sourceText}`);
         if (i.final && !i.error && i.translatedText) lines.push(`> ${i.translatedText}`);
         else if (!i.final) lines.push("> _Chưa dịch xong_");
+        else if (i.skipped) lines.push(`> _(${i.skipped})_`);
+        else if (i.error) lines.push(`> _(Lỗi: ${i.error})_`);
         if (i.flags.length) lines.push(`> _${i.flags.map((f) => BADGES[f]?.[0] || f).join(", ")}_`);
         lines.push("");
       }
@@ -457,6 +537,28 @@
       a.download = `hoi-thoai-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+
+    function downloadBenchmarkJsonl() {
+      if (!benchLogs.length) {
+        api.status("warning", "Chưa có dữ liệu log benchmark nào trong phiên này");
+        return;
+      }
+      const summaryRow = {
+        v: 1,
+        type: "session_summary",
+        sessionId: currentSessionId || null,
+        exportedAt: new Date().toISOString(),
+        stats: quickStats(benchLogs),
+        mic: micInfo,
+      };
+      const payload = [JSON.stringify(summaryRow), ...benchLogs.map((e) => JSON.stringify(e))].join("\n") + "\n";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([payload], { type: "application/x-ndjson" }));
+      a.download = `kv-benchmark-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.jsonl`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      api.status("info", `Đã tải ${benchLogs.length} bản ghi benchmark (.jsonl)`);
     }
 
     // Hiển thị
@@ -480,7 +582,8 @@
       const box = el("div", "item");
       box.dataset.order = String(i.order);
       const color = STREAM_COLORS[i.stream] || "#E5E7EB";
-      const meta = el("div", "meta", `${i.speaker} · ${(i.sourceLang || "?").toUpperCase()}${i.targetLang ? " → " + i.targetLang.toUpperCase() : ""}`);
+      const modelShort = i.model ? ` · ${i.model.replace(/^claude-|-5-5$|^gpt-|^gemini-/g, "")}` : "";
+      const meta = el("div", "meta", `${i.speaker} · ${(i.sourceLang || "?").toUpperCase()}${i.targetLang ? " → " + i.targetLang.toUpperCase() : ""}${modelShort}`);
       meta.style.color = color;
       meta.style.fontSize = `${Math.max(10, settings.fontSource - 2)}px`;
       for (const f of i.flags) {
@@ -489,6 +592,21 @@
         b.style.color = BADGES[f][1];
         meta.append(b);
       }
+      if (i.final && !i.flags.includes("translation_error") && !i.flags.includes("unknown_lang")) {
+        const rebtn = el("button", "retranslate", "↻");
+        rebtn.title = "Dịch lại câu này bằng model hiện tại (lưu cả hai bản vào log benchmark để đối chiếu)";
+        rebtn.addEventListener("click", (event) => {
+          if (!event.isTrusted || items.get(i.id) !== i) return;
+          if (paused || inactive) { api.status("warning", "Bấm ▶ ở tab này rồi dịch lại"); return; }
+          if (!port) { api.status("warning", "Đang kết nối lại, vui lòng thử sau"); return; }
+          try {
+            port.postMessage({ type: "retry_translation", item: i });
+            rebtn.disabled = true;
+            setTimeout(() => { rebtn.disabled = false; }, 2500);
+          } catch { api.status("warning", "Chưa gửi được câu, vui lòng thử lại"); }
+        });
+        meta.append(rebtn);
+      }
       const src = el("div", "src");
       src.style.fontSize = `${settings.fontSource}px`;
       spanify(src, i.sourceText, i.sourceSpans, "hl");
@@ -496,7 +614,7 @@
       const tgt = el("div", i.translatedText ? "tgt" : "ital");
       tgt.style.fontSize = `${i.translatedText ? settings.fontTarget : settings.fontSource}px`;
       if (i.translatedText) { tgt.style.color = color; tgt.textContent = i.translatedText + (i.final ? "" : " …"); }
-      else tgt.textContent = i.final ? `(${i.error || "chưa dịch"})` : i.progress || "Đang dịch…";
+      else tgt.textContent = i.final ? `(${i.skipped || i.error || "chưa dịch"})` : i.progress || "Đang dịch…";
       box.append(tgt);
       if (i.final && i.flags.includes("translation_error")) {
         const retry = el("button", "retry", "↻ Dịch lại");
@@ -516,6 +634,7 @@
       return box;
     }
     const api = {
+      copyLatestKorean,
       applySettings() { api.render(); api.renderPartials(); },
       lastCode: "",
       status(code, text) { api.lastCode = code; st.textContent = text; dot.style.color = STATUS_COLORS[code] || "#9CA3AF"; },

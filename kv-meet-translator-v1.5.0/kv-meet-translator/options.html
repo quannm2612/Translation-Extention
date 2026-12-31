@@ -4,28 +4,33 @@
 <meta charset="utf-8">
 <title>Cài đặt – KV Meet Translator</title>
 <style>
-  body{font:15px/1.5 system-ui,'Segoe UI',sans-serif;background:#111827;color:#E5E7EB;margin:0;padding:20px;max-width:680px}
-  h1{font-size:19px} h2{font-size:16px;margin:22px 0 8px;color:#93C5FD}
+  body{font:15px/1.5 system-ui,'Segoe UI',sans-serif;background:#111827;color:#E5E7EB;margin:0;padding:20px;max-width:720px}
+  h1{font-size:19px;margin-bottom:4px} h2{font-size:16px;margin:22px 0 8px;color:#93C5FD}
   label{display:block;margin:10px 0 4px;color:#9CA3AF}
   input,select,textarea{width:100%;box-sizing:border-box;padding:9px;border-radius:8px;border:1px solid #4B5563;background:#1F2937;color:#F9FAFB;font:inherit}
-  textarea{height:150px;font-family:ui-monospace,monospace;font-size:13px}
+  textarea{height:140px;font-family:ui-monospace,monospace;font-size:13px}
+  textarea.short{height:68px;font-family:inherit;font-size:14px}
   .row{display:flex;gap:12px}.row>div{flex:1}
   button{margin-top:16px;padding:10px 18px;border:0;border-radius:8px;background:#2563EB;color:#fff;font:inherit;cursor:pointer}
+  button.sec{background:#374151;color:#E5E7EB;padding:8px 14px;font-size:14px;margin-top:8px;margin-right:8px}
+  button.sec:hover{background:#4B5563}
   #msg{margin-left:12px;color:#10B981}
   .hint{color:#6B7280;font-size:13px;margin-top:4px}
-  label.check{display:flex;gap:8px;align-items:center;color:#E5E7EB;margin-top:14px}
+  .box{background:#1F2937;border:1px solid #374151;border-radius:10px;padding:12px 14px;margin-top:10px;font-size:13.5px}
+  label.check{display:flex;gap:8px;align-items:center;color:#E5E7EB;margin-top:12px}
   label.check input{width:auto}
 </style>
 </head>
 <body>
 <h1>Cài đặt – Dịch họp Hàn – Việt cho Google Meet</h1>
+<div class="hint">Phím tắt nhanh trong Meet: <b>Alt+Shift+P</b> tạm dừng/tiếp tục · <b>Alt+Shift+C</b> chép câu tiếng Hàn mới nhất.</div>
 
-<h2>API key (chỉ lưu trong trình duyệt này)</h2>
+<h2>API key (chỉ lưu cục bộ trong trình duyệt này)</h2>
 <label>Soniox API key</label><input id="sonioxKey" type="password" autocomplete="off">
 <label>Anthropic API key (cho model Claude)</label><input id="anthropicKey" type="password" autocomplete="off">
 <label>OpenAI API key (cho model GPT)</label><input id="openaiKey" type="password" autocomplete="off">
 <label for="geminiKey">Gemini API key (Google AI Studio)</label><input id="geminiKey" type="password" autocomplete="off">
-<div class="hint">Cần key Soniox cho âm thanh và key của một hãng dịch. Hãng bạn chọn nhận văn bản, ngữ cảnh và từ khóa liên quan.</div>
+<div class="hint">Cần key Soniox cho âm thanh và key của hãng dịch bạn chọn. Hãng dịch nhận văn bản, ngữ cảnh hội thoại và từ khóa liên quan.</div>
 
 <h2>Người nói</h2>
 <div class="row">
@@ -47,13 +52,25 @@
     <button id="loadModels" type="button" style="margin-top:0">Tải danh sách từ Soniox</button>
   </div>
 </div>
+<label class="check"><input id="allowForeignTerms" type="checkbox"> Họp kỹ thuật có chêm tiếng Anh / thuật ngữ quốc tế (tắt ép cứng 1 ngôn ngữ để tránh phiên âm sai)</label>
+<label class="check"><input id="diarizeRemote" type="checkbox"> Tự tách câu khi nhiều người phía đối tác nói nối tiếp nhau (Speaker Diarization)</label>
+<div class="hint">Chỉ bật khi phía đối tác có từ 2 người nói trở lên. Soniox tách người nói theo thời gian thực chưa thật chính xác: câu chỉ được tách khi người mới nói liền từ 2 từ trở lên.</div>
 <label class="check"><input id="followMute" type="checkbox"> Tắt micro trong Meet thì không dịch giọng của bạn (khuyên dùng)</label>
-<div class="hint">Bỏ chọn nếu muốn vẫn dịch giọng bạn khi đang tắt micro trong Meet (chỉ bạn thấy phụ đề).</div>
+<label for="micCapture">Nguồn micro cho phụ đề</label>
+<select id="micCapture">
+  <option value="own">Micro riêng cho phụ đề – ít xử lý, nghe rõ hơn khi đang họp (khuyên dùng)</option>
+  <option value="meet">Dùng chung micro của Meet (như bản cũ)</option>
+</select>
+<label class="check"><input id="micEchoCancel" type="checkbox"> Khử tiếng vọng cho micro phụ đề (bật khi nghe bằng loa; đeo tai nghe thì tắt để giọng rõ nhất)</label>
+<label class="check"><input id="dropCrosstalk" type="checkbox"> Không dịch lại tiếng đối tác lọt từ loa vào micro (khuyên dùng khi nghe bằng loa)</label>
+<div class="hint">Câu bị bỏ vẫn hiện với nhãn "Tiếng loa lọt vào micro"; nếu thật ra là bạn nói thì bấm ↻ để dịch.</div>
+<div class="hint">Khi đang họp, micro của Meet bị khử vọng và lọc ồn mạnh nên giọng bị nén/méo, Soniox nghe kém hơn lúc chưa vào họp. Micro riêng tắt lọc ồn và chỉ khử vọng khi bạn chọn. Không mở được micro riêng thì extension tự dùng micro của Meet. Thông tin micro đang dùng hiện ở thanh trạng thái và trong biên bản .md.</div>
 
-<h2>Dịch</h2>
+<h2>Dịch & Bối cảnh chuyên môn</h2>
 <div class="row">
   <div><label>Model dịch</label>
     <select id="model"></select>
+    <input id="customModel" placeholder="Nhập mã model (예: gemini-3.8-flash, claude-sonnet-5-5, gpt-5.6-terra)" style="display:none;margin-top:6px">
     <div class="hint" id="modelHint"></div>
   </div>
   <div><label>Văn phong khi dịch sang tiếng Hàn</label>
@@ -65,12 +82,46 @@
   </div>
 </div>
 
-<h2>Từ khóa (CSV: ko,vi,ghi_chu — mỗi dòng một từ)</h2>
-<textarea id="glossary" placeholder="ko,vi,ghi_chu&#10;전력 변환기,bộ biến đổi điện,&#10;KAIST,KAIST,tên trường"></textarea>
-<div class="hint">Chỉ các từ xuất hiện trong câu mới được đưa vào yêu cầu dịch.</div>
+<label for="fallbackModel">Model dự phòng (khi model chính lỗi hoặc quá 4 giây chưa ra chữ)</label>
+<select id="fallbackModel"></select>
+<div class="hint" id="fallbackHint"></div>
 
-<button id="save">Lưu</button><span id="msg"></span>
-<div class="hint" style="margin-top:14px">Cài đặt áp dụng ngay cho các câu tiếp theo trong trang Meet đang mở.</div>
+<div class="row">
+  <div><label for="pronounSelf">Tôi xưng là</label><input id="pronounSelf" list="pronounList" placeholder="tự động — ví dụ: anh"></div>
+  <div><label for="pronounPartner">Tôi gọi đối tác là</label><input id="pronounPartner" list="pronounList" placeholder="tự động — ví dụ: em"></div>
+</div>
+<datalist id="pronounList">
+  <option value="tôi"><option value="anh"><option value="chị"><option value="em"><option value="thầy"><option value="cô">
+  <option value="chú"><option value="bác"><option value="bạn"><option value="mình">
+</datalist>
+<div class="hint">Giúp dịch đúng người: với "anh" – "em", câu "Em ăn cơm chưa?" được dịch là hỏi đối tác (밥 먹었어요?), và câu tiếng Hàn của đối tác được dịch sang tiếng Việt với "em" (họ) – "anh" (bạn). Để trống thì model tự suy theo câu và ngữ cảnh.</div>
+
+<label for="knownNames">Tên người, nơi hay nhắc tới (tối đa 300 ký tự)</label>
+<input id="knownNames" maxlength="300" placeholder="Ví dụ: Tuấn (뚜언), Minji (민지), Giáo sư Kim (김 교수님)">
+<div class="hint">Ghi cả hai cách viết Việt và Hàn trong ngoặc. Chỉ ghi tên, không ghi chủ đề. Gửi cho Soniox và hãng dịch.</div>
+
+<label for="meetingContext">Bối cảnh cuộc họp & Quan hệ xưng hô (gửi cho cả Soniox STT lẫn model dịch)</label>
+<textarea id="meetingContext" class="short" placeholder="Ví dụ: Họp nghiên cứu điện tử công suất (LLC converter, GaN MOSFET) tại lab KAIST. Đối tác là Giáo sư hướng dẫn, xưng hô tiếng Việt: Thầy – em."></textarea>
+<div class="hint">Giúp nhận dạng đúng thuật ngữ chuyên ngành, suy luận từ Konglish và chọn đúng đại từ xưng hô Việt–Hàn.</div>
+
+<h2>Từ khóa (CSV: ko,vi,ghi_chu — gửi vào cả Soniox STT lẫn model dịch)</h2>
+<textarea id="glossary" placeholder="ko,vi,ghi_chu&#10;전력 변환기,bộ biến đổi công suất,&#10;공진형 컨버터,&quot;bộ biến đổi cộng hưởng, LLC&quot;,thuật ngữ điện tử công suất&#10;KAIST,KAIST,tên trường"></textarea>
+<div class="hint">Soniox nhận toàn bộ danh sách (tối đa 150 từ) để nghe chuẩn tên riêng/thuật ngữ; model dịch chỉ nhận các từ thực sự xuất hiện trong câu.</div>
+
+<h2>Đối chiếu & Benchmark (JSONL)</h2>
+<label class="check"><input id="enableBenchLog" type="checkbox"> Ghi log benchmark chi tiết (TTFT, độ trễ từng khâu, lý do cắt câu, ngữ cảnh, từ khóa khớp)</label>
+<div class="box">
+  <div id="benchSummary">Đang kiểm tra log đã lưu...</div>
+  <div>
+    <button id="downloadBench" type="button" class="sec">📊 Tải log đã lưu (.jsonl)</button>
+    <button id="clearBench" type="button" class="sec">Xóa log đã lưu</button>
+  </div>
+  <label class="check"><input id="benchPersist" type="checkbox"> Lưu dự phòng 500 câu gần nhất vào trình duyệt (để tải lại ở đây kể cả khi đã đóng tab Meet)</label>
+  <div class="hint">Khi bật, câu gốc và bản dịch của cuộc họp được lưu lại trên máy này cho đến khi bạn bấm <b>Xóa log đã lưu</b>. Khi tắt, log chỉ nằm trong tab Meet: tải trong Meet (☰ → 📊) trước khi đóng tab, tối đa 20.000 câu.</div>
+</div>
+
+<button id="save">Lưu cài đặt</button><span id="msg"></span>
+<div class="hint" style="margin-top:14px">Mọi cài đặt áp dụng ngay cho trang Meet đang mở mà không cần tải lại trang.</div>
 <script type="module" src="options.js"></script>
 </body>
 </html>

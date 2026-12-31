@@ -11,7 +11,10 @@ export function isRetryable(code) {
 }
 
 export function parseSonioxMessage(data) {
-  const out = { finalTokens: [], partial: "", endpoint: false, finished: !!data.finished, error: null };
+  const out = {
+    finalTokens: [], partial: "", endpoint: false, finished: !!data.finished, error: null,
+    procMs: Number.isFinite(data.total_audio_proc_ms) ? data.total_audio_proc_ms : null, // Soniox đã nghe tới đâu
+  };
   if (data.error_code || data.error_type) {
     out.error = {
       code: parseInt(data.error_code, 10) || null,
@@ -21,13 +24,23 @@ export function parseSonioxMessage(data) {
     return out;
   }
   for (const t of data.tokens || []) {
-    if (!t.text) continue;
-    if (t.text === "<end>" || t.text === "<fin>") {
+    // Soniox đôi khi trả token hỏng dạng "\uFFFD<end>" (mảnh ký tự lỗi dính vào dấu hết câu): so đúng "<end>" thì
+    // trượt, câu không được chốt và dính ký tự lạ → bỏ ký tự lỗi rồi tách dấu hết câu ở cuối token.
+    let text = String(t.text || "").replaceAll("\uFFFD", "");
+    const marker = /<(?:end|fin)>\s*$/.exec(text);
+    if (marker) {
       if (t.is_final) out.endpoint = true;
-      continue;
+      text = text.slice(0, marker.index);
+      if (!text.trim()) continue;
     }
-    if (t.is_final) out.finalTokens.push({ text: t.text, isFinal: true, language: t.language || null });
-    else out.partial += t.text;
+    if (!text) continue;
+    if (t.is_final) {
+      const tok = { text, isFinal: true, language: t.language || null };
+      if (t.speaker != null && t.speaker !== "") tok.speaker = String(t.speaker);
+      if (Number.isFinite(t.start_ms)) tok.startMs = t.start_ms;
+      out.finalTokens.push(tok);
+    }
+    else out.partial += text;
   }
   return out;
 }
@@ -62,7 +75,15 @@ export function pickRealtimeModels(json) {
 /** Giữ phiên sống khi không có âm thanh (micro tắt, chưa ai vào họp): Soniox đóng sau 20 s im. */
 export const KEEPALIVE_MESSAGE = JSON.stringify({ type: "keepalive" });
 
-export function buildStartRequest({ language, model = DEFAULT_SONIOX_MODEL, strict = true, glossaryTerms = [] }) {
+export function buildStartRequest({
+  language,
+  model = DEFAULT_SONIOX_MODEL,
+  strict = true,
+  glossaryTerms = [],
+  meetingContext = "",
+  diarize = false,
+  maxEndpointDelayMs = null,
+}) {
   const req = {
     model: model || DEFAULT_SONIOX_MODEL,
     audio_format: "pcm_s16le",
@@ -75,11 +96,20 @@ export function buildStartRequest({ language, model = DEFAULT_SONIOX_MODEL, stri
     req.enable_language_identification = true;
   } else {
     req.language_hints = [language];
-    if (strict) req.language_hints_strict = true; // model không hỗ trợ thì bỏ hẳn trường này
+    if (strict) req.language_hints_strict = true; // model không hỗ trợ hoặc bật chêm tiếng Anh thì tắt
     req.enable_language_identification = true; // vẫn lấy nhãn ngôn ngữ cho từng token
   }
-  // Lưu ý: chưa gửi từ khóa vào Soniox ở bản này (chưa kiểm chứng được schema "context"
-  // trên phiên bản API hiện tại; gửi sai sẽ làm hỏng cả phiên). Từ khóa vẫn dùng khi dịch.
-  void glossaryTerms;
+  if (diarize) req.enable_speaker_diarization = true;
+  if (Number.isFinite(maxEndpointDelayMs) && maxEndpointDelayMs >= 500 && maxEndpointDelayMs <= 3000) {
+    req.max_endpoint_delay_ms = Math.round(maxEndpointDelayMs);
+  }
+  // Chuẩn Soniox Real-Time WebSocket context schema (stt-rt-v6): terms + text để tăng độ chính xác tên riêng / thuật ngữ
+  const terms = [...new Set((glossaryTerms || []).map((t) => String(t || "").trim()).filter((t) => t.length >= 2))].slice(0, 150);
+  const ctxText = String(meetingContext || "").trim().slice(0, 2000);
+  if (terms.length || ctxText) {
+    req.context = {};
+    if (ctxText) req.context.text = ctxText;
+    if (terms.length) req.context.terms = terms;
+  }
   return req;
 }
